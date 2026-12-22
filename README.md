@@ -10,6 +10,10 @@ XuraOS 是一个从零开发的 x86-64 操作系统项目。当前版本 **0.2.0
 - ISO 内置安装程序，可将系统写入一块空白的虚拟 IDE 磁盘。
 - 安装后可以脱离 ISO 独立启动，并通过 `note` 保存和读取跨重启的数据。
 
+更多功能说明、命令示例、安装过程和版本适用范围，请阅读 [XuraOS 功能说明](docs/FEATURES.md)。
+
+了解 PC 的传统 BIOS 启动机制和 XuraOS 的引导程序实现，请阅读 [传统 BIOS 与系统引导](docs/BIOS.md)。
+
 ## 构建
 
 准备 Python 3 和 GNU 工具链（GCC、GNU assembler、GNU linker、objcopy）。使用 x86_64-elf 交叉工具链、Linux 上的 x86-64 GCC 工具链或 Windows 上的 64 位 MinGW-w64 工具链。
