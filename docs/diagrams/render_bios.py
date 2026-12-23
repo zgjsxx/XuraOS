@@ -55,13 +55,14 @@ def font(size, bold=False, mono=False):
 
 
 class Figure:
-    def __init__(self, width, height, title, subtitle):
-        self.image = Image.new("RGB", (width, height), BG)
+    def __init__(self, width, height, title="", subtitle="", background=BG):
+        self.image = Image.new("RGB", (width, height), background)
         self.draw = ImageDraw.Draw(self.image)
         self.width = width
-        self.text(54, 36, title, 37, bold=True)
-        self.text(56, 93, subtitle, 21, color=MUTED)
-        self.draw.line((56, 135, width - 56, 135), fill=LINE, width=2)
+        if title:
+            self.text(54, 36, title, 37, bold=True)
+            self.text(56, 93, subtitle, 21, color=MUTED)
+            self.draw.line((56, 135, width - 56, 135), fill=LINE, width=2)
 
     def text(self, x, y, value, size=24, color=NAVY, bold=False, mono=False, anchor="lt"):
         self.draw.text((x, y), value, font=font(size, bold, mono), fill=color, anchor=anchor)
@@ -127,6 +128,209 @@ def boot_flow():
             f.arrow([(xs[i], 454), (xs[i] - 33, 454)], TEAL)
     f.arrow([(1215, 318), (1215, 393)], TEAL)
     f.save("bios-boot-flow.png")
+
+
+def offset_basics():
+    f = Figure(1440, 636, "认识字节、偏移量和扇区",
+               "把存储设备想成一排连续编号的小格子，每一格可以存放一个字节。",
+               background=WHITE)
+    f.text(70, 168, "第一步：从 0 开始给字节编号", 25, bold=True)
+    cell = 164
+    for i in range(8):
+        x = 70+i*cell
+        f.text(x+cell/2, 220, str(i), 22, color=MUTED, mono=True, anchor="mm")
+        f.rect(x, 244, x+cell-6, 313,
+               ORANGE_LIGHT if i == 3 else BLUE_LIGHT, ORANGE if i == 3 else BLUE)
+        f.center((x, 244, x+cell-6, 313), "1 字节", 23, bold=True)
+    f.arrow([(70, 330), (70, 348), (70+cell*3+cell/2, 348), (70+cell*3+cell/2, 316)], ORANGE)
+    f.text(70, 364, "偏移 3 表示距离起点 3 个字节，实际是第 4 个字节。", 24, color=ORANGE, bold=True)
+    f.text(70, 420, "第二步：把连续的 512 个字节划为一个扇区", 25, bold=True)
+    for i in range(3):
+        x = 70+i*438
+        f.rect(x, 461, x+429, 552, TEAL_LIGHT, TEAL)
+        f.text(x+18, 473, f"LBA {i}", 25, TEAL, bold=True, mono=True)
+        f.text(x+18, 510, f"偏移 {i*512}–{(i+1)*512-1}", 23)
+    f.text(70, 578, "十六进制写法：512 = 0x200，1024 = 0x400，0x 前缀表示十六进制。",
+           24, color=MUTED)
+    f.save("bios-offset-basics.png")
+
+
+def install_cycle():
+    f = Figure(1440, 690, background=WHITE)
+    f.text(66, 30, "第一次从 ISO 启动", 29, BLUE, bold=True)
+    first = [
+        (65, 337, "ISO 安装光盘", "包含 XuraOS 启动映像"),
+        (420, 690, "BIOS", "识别并加载引导扇区"),
+        (778, 1116, "内存 0x7C00", "开始执行引导程序"),
+    ]
+    for x0, x1, title, detail in first:
+        f.rect(x0, 92, x1, 194, BLUE_LIGHT, BLUE, radius=5)
+        f.center((x0, 100, x1, 144), title, 25, BLUE, True)
+        f.center((x0, 143, x1, 183), detail, 20)
+    f.arrow([(340, 143), (411, 143)], BLUE, 4)
+    f.arrow([(693, 143), (769, 143)], BLUE, 4)
+    f.rect(1168, 103, 1370, 183, WHITE, BLUE, radius=5)
+    f.text(1269, 116, "运行成功", 21, BLUE, bold=True, anchor="mt")
+    f.text(1269, 149, "Live ISO session", 19, BLUE, mono=True, anchor="mt")
+    f.arrow([(1119, 143), (1159, 143)], BLUE, 4)
+    f.line([(65, 217), (1370, 217)], LINE, 2)
+    f.text(66, 242, "在 XuraOS 中安装", 29, TEAL, bold=True)
+    f.rect(65, 302, 541, 405, TEAL_LIGHT, TEAL, radius=5)
+    f.center((65, 302, 541, 349), "xura> install", 28, TEAL, True, True)
+    f.center((65, 348, 541, 404), "输入 YES，确认写入空白磁盘", 21)
+    f.arrow([(544, 352), (771, 352)], TEAL, 4)
+    f.text(658, 316, "复制系统", 23, TEAL, bold=True, anchor="mt")
+    f.rect(780, 300, 1370, 406, WHITE, TEAL, radius=5)
+    f.text(800, 310, "虚拟硬盘", 23, TEAL, bold=True)
+    f.segment(803, 352, 934, 392, BLUE_LIGHT, TEAL)
+    f.segment(934, 352, 1205, 392, TEAL_LIGHT, TEAL)
+    f.segment(1205, 352, 1348, 392, ORANGE_LIGHT, TEAL)
+    f.center((803, 352, 934, 392), "引导扇区", 19, NAVY, True)
+    f.center((934, 352, 1205, 392), "引导程序及内核", 21, NAVY, True)
+    f.center((1205, 352, 1348, 392), "备注区", 19, NAVY, True)
+    f.line([(65, 435), (1370, 435)], LINE, 2)
+    f.text(66, 458, "下次启动：移除 ISO（或让硬盘优先启动）", 29, ORANGE, bold=True)
+    last = [
+        (65, 337, "已安装的硬盘", "LBA 0 · 512 字节"),
+        (420, 690, "BIOS", "读取硬盘首扇区"),
+        (778, 1116, "内存 0x7C00", "同样执行引导程序"),
+    ]
+    for x0, x1, title, detail in last:
+        f.rect(x0, 526, x1, 628, ORANGE_LIGHT, ORANGE, radius=5)
+        f.center((x0, 535, x1, 574), title, 25, ORANGE, True)
+        f.center((x0, 576, x1, 618), detail, 20)
+    f.arrow([(340, 576), (411, 576)], ORANGE, 4)
+    f.arrow([(693, 576), (769, 576)], ORANGE, 4)
+    f.rect(1168, 536, 1370, 616, WHITE, ORANGE, radius=5)
+    f.text(1269, 544, "运行成功", 20, ORANGE, bold=True, anchor="mt")
+    f.text(1269, 572, "Installed disk", 18, ORANGE, mono=True, anchor="mt")
+    f.text(1269, 593, "session", 18, ORANGE, mono=True, anchor="mt")
+    f.arrow([(1119, 576), (1159, 576)], ORANGE, 4)
+    f.text(66, 655, "同一个 XuraOS，引导程序的来源从安装光盘变成了已安装的硬盘。", 23, bold=True)
+    f.save("bios-install-cycle.png")
+
+
+def iso_to_memory():
+    f = Figure(1440, 470, background=WHITE)
+    f.text(60, 29, "ISO 安装光盘", 29, bold=True)
+    f.text(912, 29, "内存 RAM", 29, bold=True)
+    f.rect(65, 93, 580, 416, WHITE, NAVY, radius=0)
+    f.segment(65, 93, 580, 151, BG, NAVY)
+    f.center((65, 93, 580, 151), "光盘里的引导记录与目录", 24, NAVY, True)
+    f.rect(96, 183, 549, 389, WHITE, BLUE, radius=0)
+    f.text(322, 195, "仿真软盘映像", 24, BLUE, bold=True, anchor="mt")
+    f.segment(114, 238, 531, 307, ORANGE_LIGHT, NAVY)
+    f.center((114, 238, 531, 307), "第一个扇区 LBA 0 · 512 B", 25, ORANGE, True)
+    f.segment(114, 307, 531, 372, BLUE_LIGHT, NAVY)
+    f.center((114, 307, 531, 372), "第二阶段与内核", 23)
+    f.arrow([(322, 154), (322, 178)], BLUE, 3)
+    f.rect(900, 93, 1356, 416, WHITE, NAVY, radius=0)
+    f.segment(900, 93, 1356, 170, BG, NAVY)
+    f.segment(900, 170, 1356, 262, ORANGE_LIGHT, NAVY)
+    f.segment(900, 262, 1356, 416, BG, NAVY)
+    f.text(1128, 183, "第一阶段引导程序", 26, ORANGE, bold=True, anchor="mt")
+    f.text(1128, 223, "0x7C00–0x7DFF", 24, ORANGE, mono=True, anchor="mt")
+    f.arrow([(534, 272), (727, 272), (727, 216), (891, 216)], ORANGE, 4)
+    f.text(726, 179, "BIOS 读取", 25, ORANGE, bold=True, anchor="mt")
+    f.text(726, 305, "512 字节", 22, color=ORANGE, anchor="mt")
+    f.save("bios-iso-to-memory.png")
+
+
+def disk_to_memory():
+    f = Figure(1440, 525, background=WHITE)
+    f.text(350, 28, "硬盘", 31, bold=True, anchor="mt")
+    f.text(1000, 28, "内存 RAM", 31, bold=True, anchor="mt")
+    f.text(85, 81, "磁盘字节偏移", 21, color=MUTED)
+    f.text(732, 81, "物理地址", 21, color=MUTED)
+    f.rect(235, 130, 520, 430, WHITE, NAVY, radius=0)
+    f.segment(235, 130, 520, 255, ORANGE_LIGHT, NAVY)
+    f.segment(235, 255, 520, 430, BG, NAVY)
+    f.text(215, 130, "0x000", 22, mono=True, anchor="rm")
+    f.text(215, 255, "0x200", 22, mono=True, anchor="rm")
+    f.text(377, 165, "LBA 0", 26, ORANGE, bold=True, mono=True, anchor="mt")
+    f.text(377, 208, "512 字节", 24, bold=True, anchor="mt")
+    f.text(377, 316, "后续扇区", 25, color=MUTED, anchor="mt")
+    f.rect(882, 130, 1167, 430, WHITE, NAVY, radius=0)
+    f.segment(882, 130, 1167, 190, BG, NAVY)
+    f.segment(882, 190, 1167, 315, ORANGE_LIGHT, NAVY)
+    f.segment(882, 315, 1167, 430, BG, NAVY)
+    f.text(862, 130, "0x00000", 22, mono=True, anchor="rm")
+    f.text(862, 190, "0x07C00", 22, ORANGE, bold=True, mono=True, anchor="rm")
+    f.text(862, 315, "0x07E00", 22, mono=True, anchor="rm")
+    f.text(1024, 225, "引导程序", 25, ORANGE, bold=True, anchor="mt")
+    f.text(1024, 269, "512 字节", 24, bold=True, anchor="mt")
+    f.arrow([(522, 194), (665, 194), (665, 253), (874, 253)], ORANGE, 4)
+    f.text(664, 149, "BIOS 读盘并复制", 24, ORANGE, bold=True, anchor="mt")
+    f.rect(1234, 165, 1387, 230, BLUE_LIGHT, BLUE, radius=0)
+    f.center((1234, 165, 1387, 230), "CPU", 30, BLUE, True, True)
+    f.arrow([(1234, 198), (1175, 198)], BLUE, 4)
+    f.text(1310, 247, "从这里执行", 21, BLUE, anchor="mt")
+    f.text(720, 474, "磁盘的 0x000  →  内存的 0x7C00，最后一个字节在 0x7DFF",
+           26, bold=True, anchor="mt")
+    f.save("bios-disk-to-memory.png")
+
+
+def segment_address():
+    f = Figure(1440, 410, background=WHITE)
+    f.text(68, 27, "两种写法，指向同一块内存", 30, bold=True)
+    for y, seg, offset in [(107, "0x0000", "0x7C00"), (228, "0x07C0", "0x0000")]:
+        f.rect(70, y, 290, y+69, BLUE_LIGHT, BLUE, radius=0)
+        f.center((70, y, 290, y+69), seg, 27, BLUE, True, True)
+        f.text(304, y+21, "× 16", 25, color=MUTED)
+        f.text(414, y+21, "+", 29, color=MUTED)
+        f.rect(458, y, 678, y+69, TEAL_LIGHT, TEAL, radius=0)
+        f.center((458, y, 678, y+69), offset, 27, TEAL, True, True)
+        f.arrow([(681, y+34), (845, y+34), (845, 202), (956, 202)], MUTED, 3)
+    f.text(180, 77, "段值", 23, color=BLUE, bold=True, anchor="mt")
+    f.text(568, 77, "段内偏移", 23, color=TEAL, bold=True, anchor="mt")
+    f.rect(968, 155, 1362, 255, ORANGE_LIGHT, ORANGE, radius=0)
+    f.text(1165, 167, "同一个物理地址", 23, color=ORANGE, anchor="mt")
+    f.text(1165, 208, "0x7C00", 30, ORANGE, bold=True, mono=True, anchor="mt")
+    f.text(70, 354, "实模式地址计算 = 段值 × 16 + 段内偏移", 25, bold=True)
+    f.save("bios-segment-address.png")
+
+
+def load_kernel():
+    f = Figure(1440, 593, background=WHITE)
+    f.text(260, 28, "启动设备里的数据", 29, bold=True, anchor="mt")
+    f.text(260, 68, "ISO 仿真软盘或硬盘", 19, MUTED, anchor="mt")
+    f.text(750, 28, "先保留一份原始副本", 29, bold=True, anchor="mt")
+    f.text(1210, 28, "再复制到执行地址", 29, bold=True, anchor="mt")
+    cols = [(132, 376), (627, 871), (1087, 1331)]
+    regions = [
+        [(127, 198, BLUE_LIGHT, "第一阶段"), (198, 285, PURPLE_LIGHT, "第二阶段"),
+         (285, 468, TEAL_LIGHT, "内核和填充")],
+        [(127, 198, BLUE_LIGHT, "第一阶段"), (198, 285, PURPLE_LIGHT, "第二阶段"),
+         (285, 468, TEAL_LIGHT, "内核和填充")],
+        [(198, 285, PURPLE_LIGHT, "第二阶段"), (285, 468, TEAL_LIGHT, "内核和填充")],
+    ]
+    labels = [
+        [(127, "LBA 0"), (198, "LBA 1"), (285, "LBA 3"), (468, "LBA 65")],
+        [(127, "0x20000"), (198, "0x20200"), (285, "0x20600"), (468, "0x28200")],
+        [(198, "0x10000"), (285, "0x10400"), (468, "0x18000")],
+    ]
+    for (x0, x1), pieces, breaks in zip(cols, regions, labels):
+        for start, end, color, item in pieces:
+            f.segment(x0, start, x1, end, color, NAVY)
+            f.center((x0, start, x1, end), item, 23, bold=True)
+        for y, address in breaks:
+            f.text(x0-12, y, address, 20, color=NAVY, mono=True, anchor="rm")
+    f.arrow([(378, 162), (427, 162)], BLUE, 4)
+    f.rect(431, 139, 558, 185, BLUE_LIGHT, BLUE, radius=0)
+    f.center((431, 139, 558, 185), "0x7C00", 21, BLUE, True, True)
+    f.arrow([(558, 162), (615, 162)], BLUE, 4)
+    f.text(496, 91, "先经 BIOS 装载", 20, BLUE, bold=True, anchor="mt")
+    f.arrow([(378, 332), (615, 332)], TEAL, 4)
+    f.text(495, 303, "BIOS 读取", 22, TEAL, bold=True, anchor="mt")
+    f.text(495, 353, "LBA 1–64", 20, color=MUTED, mono=True, anchor="mt")
+    f.arrow([(873, 246), (1075, 246)], PURPLE, 4)
+    f.arrow([(873, 375), (1075, 375)], TEAL, 4)
+    f.text(973, 128, "复制 32 KiB", 22, PURPLE, bold=True, anchor="mt")
+    f.text(973, 161, "后 64 扇区", 19, MUTED, anchor="mt")
+    f.text(720, 514, "0x10000 + 第二阶段预留的 1024 字节 = 0x10400（内核入口）",
+           25, color=TEAL, bold=True, anchor="mt")
+    f.text(720, 554, "为后续安装保留引导映像的原始内容。各小块高度为示意。", 20, MUTED, anchor="mt")
+    f.save("bios-load-kernel.png")
 
 
 def mbr_offsets():
@@ -444,6 +648,12 @@ def paging():
 
 if __name__ == "__main__":
     boot_flow()
+    offset_basics()
+    install_cycle()
+    iso_to_memory()
+    disk_to_memory()
+    segment_address()
+    load_kernel()
     mbr_offsets()
     disk_layout()
     chs_addressing()

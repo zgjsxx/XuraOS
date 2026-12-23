@@ -12,7 +12,9 @@ XuraOS 是一个从零开发的 x86-64 操作系统项目。当前版本 **0.2.0
 
 更多功能说明、命令示例、安装过程和版本适用范围，请阅读 [XuraOS 功能说明](docs/FEATURES.md)。
 
-了解 PC 的传统 BIOS 启动机制和 XuraOS 的引导程序实现，请阅读 [传统 BIOS 与系统引导](docs/BIOS.md)。
+从零了解开机过程、传统 BIOS 和 XuraOS 的第一条引导指令，请阅读 [传统 BIOS 入门](docs/BIOS.md)。
+
+了解三种 CPU 工作模式、GDT 和页表如何改变内存寻址，请阅读 [实模式、保护模式与 64 位模式](docs/CPU_MODES.md)。
 
 ## 构建
 
@@ -58,6 +60,14 @@ qemu-system-x86_64 -machine pc -cpu qemu64 -m 32M -drive "file=build/xuraos-disk
 要通过终端访问串口命令行，可以在上述 QEMU 命令后添加 `-display none -serial stdio -monitor none`。
 
 安装程序使用整盘原始扇区布局，当前只支持 512 字节逻辑扇区的主 IDE 虚拟硬盘。请只使用专门为 XuraOS 创建的空白虚拟磁盘。
+
+## 在 VMware Workstation 中安装
+
+创建或配置虚拟机时，选择传统 BIOS 固件，并添加一块新的空白 **IDE 硬盘**。将虚拟设备节点设置为 `IDE 0:0`，挂载 ISO 作为虚拟光盘启动系统。
+
+如果执行 `disk` 或 `install` 时无法找到硬盘，请检查虚拟机的硬盘类型。当前版本的存储驱动支持 IDE，VMware 为许多来宾系统默认配置的 SCSI、SATA 和 NVMe 硬盘需要相应的驱动才能使用。
+
+安装完成后断开虚拟光盘，使 IDE 磬盘成为启动设备，再启动虚拟机。
 
 ## 内置命令
 

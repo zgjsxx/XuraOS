@@ -27,7 +27,7 @@ XuraOS 是一个从零开发的 64 位操作系统项目，使用 C 语言和 x8
 
 启动时，引导程序会从启动设备读取系统映像并进入保护模式。第二阶段引导程序检测 CPU 的 64 位长模式能力，建立初始页表，随后将控制权交给 x86-64 内核。
 
-传统 BIOS 的基础知识和具体实现过程见 [传统 BIOS 与系统引导](BIOS.md)。
+传统 BIOS 的基础知识和具体实现过程见 [传统 BIOS 入门](BIOS.md)。
 
 成功启动后，系统显示版本、启动方式和命令行提示符。
 
@@ -120,6 +120,8 @@ Welcome to XuraOS
 - 推荐使用 QEMU 的 PC 虚拟机，采用传统 BIOS 引导。
 - 已验证的虚拟机内存配置为 32 MiB。
 - 安装时使用一块 512 字节逻辑扇区的空白主 IDE 虚拟硬盘，示例大小为 64 MiB。
+
+在 VMware Workstation 中，硬盘应使用 `IDE 0:0` 虚拟设备节点。若 VMware 默认创建了 SCSI 硬盘，XuraOS 当前的 IDE 驱动将无法检测到它。请参照 [VMware 安装说明](../README.md#在-vmware-workstation-中安装) 配置空白 IDE 硬盘。
 
 从项目根目录运行以下命令。若尚未生成 ISO，先按照 [README 中的构建说明](../README.md#构建) 执行 `python build.py`。
 
