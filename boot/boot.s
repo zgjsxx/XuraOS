@@ -83,6 +83,11 @@ read_result:
     rep movsw
     xorw %ax, %ax
     movw %ax, %ds
+
+    # Query the BIOS memory map while its real-mode interrupt services
+    # are still available. The helper is at offset 512 in stage two.
+    lcall $0x1000, $0x0200
+
     lgdt (gdt_descriptor - _start + BASE)
     movl %cr0, %eax
     orl $1, %eax

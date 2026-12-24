@@ -361,7 +361,7 @@ def mbr_offsets():
         f.segment(z(start), 452, z(end), 510, fill)
         if label:
             f.center((z(start), 452, z(end), 510), label, 22, WHITE, True)
-    f.text(70, 531, "XuraOS 0.2.0 引导扇区", 22, bold=True)
+    f.text(70, 531, "XuraOS 引导扇区", 22, bold=True)
     for start, end, fill, label in [
         (440, 448, PURPLE, "标识 8 B"),
         (448, 510, BLUE_LIGHT, "填充 62 B"),

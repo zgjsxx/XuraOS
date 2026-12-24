@@ -13,10 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class VirtualMachine:
-    def __init__(self, qemu, disk, iso=None):
+    def __init__(self, qemu, disk, iso=None, monitor="none", memory="32M"):
         options = [
-            qemu, "-machine", "pc", "-cpu", "qemu64", "-m", "32M", "-display", "none",
-            "-monitor", "none", "-serial", "stdio", "-no-reboot",
+            qemu, "-machine", "pc", "-cpu", "qemu64", "-m", memory, "-display", "none",
+            "-monitor", monitor, "-serial", "stdio", "-no-reboot",
             "-drive", f"file={disk},format=raw,if=ide,index=0",
         ]
         options.extend(["-cdrom", str(iso), "-boot", "d"] if iso else ["-boot", "c"])
@@ -49,8 +49,10 @@ class VirtualMachine:
                 raise AssertionError(f"QEMU exited waiting for {text!r}. Received: {self.pending!r}")
             self.pending.extend(data)
         end = self.pending.index(expected) + len(expected)
-        print(self.pending[:end].decode(errors="replace"), end="", flush=True)
+        received = self.pending[:end].decode(errors="replace")
+        print(received, end="", flush=True)
         del self.pending[:end]
+        return received
 
     def send(self, command):
         for character in (command + "\n").encode():
@@ -78,17 +80,20 @@ class VirtualMachine:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
-    parser.add_argument("--iso", type=Path, default=ROOT / "build/xuraos-0.2.0-x86_64.iso")
+    parser.add_argument("--iso", type=Path, default=ROOT / "build/xuraos-0.4.0-x86_64.iso")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="xuraos-test-") as temp:
         disk = Path(temp) / "disk.img"
         with disk.open("wb") as file:
             file.truncate(16 * 1024 * 1024)
         with VirtualMachine(args.qemu, disk, args.iso.resolve()) as vm:
-            vm.expect("XuraOS 0.2.0 | x86-64")
+            vm.expect("XuraOS 0.4.0 | x86-64")
             vm.expect("Live ISO session")
+            vm.expect("Interrupts ready: PIT and PS/2 keyboard")
+            vm.expect("Memory ready: PMM, VMM and kernel heap")
             vm.expect("xura> ")
-            vm.command("version", "XuraOS 0.2.0 (x86-64 long mode)")
+            vm.command("version", "XuraOS 0.4.0 (x86-64 long mode)")
+            vm.command("break", "Breakpoint returned.")
             vm.command("help", "Install XuraOS to a blank IDE disk")
             vm.command("disk", "Primary IDE disk: 16 MiB")
             vm.send("install")
@@ -102,8 +107,9 @@ def main():
             vm.expect("Installation complete.", timeout=60)
             vm.expect("xura> ")
         with VirtualMachine(args.qemu, disk) as vm:
-            vm.expect("XuraOS 0.2.0 | x86-64")
+            vm.expect("XuraOS 0.4.0 | x86-64")
             vm.expect("Installed disk session")
+            vm.expect("Memory ready: PMM, VMM and kernel heap")
             vm.expect("xura> ")
             vm.command("note XuraOS persistent storage", "Note saved.")
         with VirtualMachine(args.qemu, disk) as vm:

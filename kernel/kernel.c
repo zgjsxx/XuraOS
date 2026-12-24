@@ -1,8 +1,8 @@
-typedef unsigned char u8;
-typedef unsigned short u16;
-typedef unsigned int u32;
-
-_Static_assert(sizeof(void *) == 8, "XuraOS requires a 64-bit kernel");
+#include "types.h"
+#include "io.h"
+#include "console.h"
+#include "interrupts.h"
+#include "memory.h"
 
 #define KERNEL_SECTORS 64
 #define PAYLOAD_SECTORS (KERNEL_SECTORS + 1)
@@ -20,26 +20,6 @@ static u32 boot_drive;
 static u8 serial_input[256];
 static u8 serial_head, serial_tail;
 static int serial_available;
-
-static void outb(u16 port, u8 value) {
-    __asm__ volatile ("outb %0, %1" : : "a"(value), "Nd"(port));
-}
-
-static u8 inb(u16 port) {
-    u8 value;
-    __asm__ volatile ("inb %1, %0" : "=a"(value) : "Nd"(port));
-    return value;
-}
-
-static void outw(u16 port, u16 value) {
-    __asm__ volatile ("outw %0, %1" : : "a"(value), "Nd"(port));
-}
-
-static u16 inw(u16 port) {
-    u16 value;
-    __asm__ volatile ("inw %1, %0" : "=a"(value) : "Nd"(port));
-    return value;
-}
 
 static void serial_init(void) {
     outb(COM1 + 7, 0x5a);
@@ -133,13 +113,13 @@ static void putc(char c) {
     update_cursor();
 }
 
-static void print(const char *text) {
+void print(const char *text) {
     while (*text)
         putc(*text++);
 }
 
-static void print_number(u32 n) {
-    char digits[10];
+void print_number(u64 n) {
+    char digits[20];
     unsigned count = 0;
     do {
         digits[count++] = (char)('0' + n % 10);
@@ -147,6 +127,13 @@ static void print_number(u32 n) {
     } while (n);
     while (count)
         putc(digits[--count]);
+}
+
+void print_hex(u64 number) {
+    static const char digits[] = "0123456789abcdef";
+    print("0x");
+    for (int shift = 60; shift >= 0; shift -= 4)
+        putc(digits[(number >> shift) & 0xf]);
 }
 
 static int equal(const char *first, const char *second) {
@@ -194,9 +181,17 @@ static int get_key(void) {
         serial_cr = c == '\r';
         return c == '\r' ? '\n' : c == 127 ? '\b' : c;
     }
-    if (!(inb(0x64) & 1))
-        return 0;
-    u8 code = inb(0x60);
+    int scancode;
+    if (interrupts_keyboard_active()) {
+        scancode = interrupts_keyboard_read();
+        if (!scancode)
+            return 0;
+    } else {
+        if (!(inb(0x64) & 1))
+            return 0;
+        scancode = inb(0x60);
+    }
+    u8 code = (u8)scancode;
     if (code == 0xe0 || code == 0xe1) {
         extended = 1;
         return 0;
@@ -243,7 +238,10 @@ static void read_line(char *buffer, unsigned capacity) {
             buffer[length++] = (char)c;
             putc((char)c);
         }
-        __asm__ volatile ("pause");
+        if (!c && !serial_available)
+            __asm__ volatile ("hlt");
+        else
+            __asm__ volatile ("pause");
     }
 }
 
@@ -449,6 +447,13 @@ static void help(void) {
     print("disk            Detect primary IDE storage\n");
     print("install         Install XuraOS to a blank IDE disk\n");
     print("note [text]     Read or save a persistent note\n");
+    print("irq             Show timer and keyboard interrupt counts\n");
+    print("uptime          Show time since boot\n");
+    print("mem             Show physical memory statistics\n");
+    print("memmap          Show the BIOS E820 memory map\n");
+    print("memtest         Test PMM, VMM and the kernel heap\n");
+    print("break           Test a recoverable breakpoint exception\n");
+    print("fault <kind>    Test a fatal exception (divide, ud, page)\n");
     print("reboot          Restart the PC\n");
     print("shutdown        Power off a QEMU PC\n");
 }
@@ -458,8 +463,17 @@ void kernel_main(u32 drive) {
     boot_drive = drive;
     serial_init();
     clear();
-    print("XuraOS 0.2.0 | x86-64\n");
+    interrupts_init();
+    print("XuraOS 0.4.0 | x86-64\n");
     print(drive < 0x80 ? "Live ISO session\n" : "Installed disk session\n");
+    print(interrupts_keyboard_active() ? "Interrupts ready: PIT and PS/2 keyboard\n"
+                                       : "Interrupts ready: PIT; keyboard polling fallback\n");
+    if (!memory_init()) {
+        print("System halted. Reset the machine to restart.\n");
+        for (;;)
+            __asm__ volatile ("cli; hlt");
+    }
+    print("Memory ready: PMM, VMM and kernel heap\n");
     print("Type 'help' for commands.\n\n");
     for (;;) {
         print("xura> ");
@@ -467,7 +481,7 @@ void kernel_main(u32 drive) {
         if (equal(line, "help"))
             help();
         else if (equal(line, "version"))
-            print("XuraOS 0.2.0 (x86-64 long mode)\n");
+            print("XuraOS 0.4.0 (x86-64 long mode)\n");
         else if (equal(line, "clear"))
             clear();
         else if (starts_with(line, "echo ")) {
@@ -488,7 +502,34 @@ void kernel_main(u32 drive) {
             note(0);
         else if (starts_with(line, "note "))
             note(line + 5);
-        else if (equal(line, "reboot")) {
+        else if (equal(line, "irq")) {
+            print("IRQ0 timer ticks: ");
+            print_number(interrupts_ticks());
+            print("\nIRQ1 keyboard interrupts: ");
+            print_number(interrupts_keyboard_count());
+            print(interrupts_keyboard_active() ? "\nKeyboard input: interrupt driven\n"
+                                               : "\nKeyboard input: polling\n");
+        } else if (equal(line, "uptime")) {
+            print("Uptime: ");
+            print_number(interrupts_ticks() / TIMER_HZ);
+            print(" seconds\n");
+        } else if (equal(line, "mem")) {
+            memory_print_stats();
+        } else if (equal(line, "memmap")) {
+            memory_print_map();
+        } else if (equal(line, "memtest")) {
+            memory_selftest();
+        } else if (equal(line, "break")) {
+            __asm__ volatile ("int3");
+            print("Breakpoint returned.\n");
+        } else if (equal(line, "fault divide")) {
+            __asm__ volatile ("xor %%edx, %%edx; mov $1, %%eax; divl %%edx"
+                              : : : "rax", "rdx", "cc");
+        } else if (equal(line, "fault ud")) {
+            __asm__ volatile ("ud2");
+        } else if (equal(line, "fault page")) {
+            __asm__ volatile ("movb $0, (%0)" : : "r"(VMM_FAULT_ADDRESS) : "memory");
+        } else if (equal(line, "reboot")) {
             for (u32 i = 0; i < 100000; i++) {
                 if (!(inb(0x64) & 2)) {
                     outb(0x64, 0xfe);

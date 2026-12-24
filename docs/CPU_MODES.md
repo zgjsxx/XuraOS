@@ -1,6 +1,6 @@
 # 为什么 XuraOS 要经过实模式、保护模式和 64 位模式？
 
-从零理解 x86 CPU 的三种工作模式，适用 XuraOS 0.2.0。
+从零理解 x86 CPU 的三种工作模式，适用 XuraOS 0.4.0。
 
 上一篇 [传统 BIOS 入门](BIOS.md) 讲到，CPU 从 `0x7C00` 开始执行第一阶段引导程序，然后执行第二阶段和内核。
 
@@ -213,7 +213,7 @@ XuraOS 的第二阶段引导程序已经可以使用 32 位保护模式的指令
 
 ![XuraOS 实际建立的三张页表及页目录的大页映射](images/bios-paging.png)
 
-XuraOS 在页目录的第 0 项使用 2 MiB 大页，从而直接映射物理内存前 2 MiB。虽然 x86-64 使用四级分页结构，本次大页映射在第三级就已经确定了物理页的位置。
+XuraOS 在初始页目录的第 0 项使用 2 MiB 大页，从而直接映射物理内存前 2 MiB。虽然 x86-64 使用四级分页结构，本次大页映射在第三级就已经确定了物理页的位置。
 
 ## 第六节　实际进入 64 位模式
 
@@ -239,6 +239,8 @@ XuraOS 在页目录的第 0 项使用 2 MiB 大页，从而直接映射物理内
 
 对于 XuraOS 当前的内核来说，这意味着我们可以开始执行使用 64 位寄存器及 64 位地址的系统代码。
 
+进入 64 位内核之后，XuraOS 会继续建立 IDT 并初始化定时器和键盘中断，下一篇 [中断与异常入门](INTERRUPTS.md) 会结合源码讲解这个过程。内核随后扩展初始恒等映射，详见 [内存管理入门](MEMORY.md)。
+
 ## 第七节　动手观察一次
 
 可以在 QEMU 中查看完成启动后的 CPU 寄存器。
@@ -246,7 +248,7 @@ XuraOS 在页目录的第 0 项使用 2 MiB 大页，从而直接映射物理内
 先按 [构建说明](../README.md#构建) 生成 XuraOS 镜像，然后执行。
 
 ```sh
-qemu-system-x86_64 -machine pc -cpu qemu64 -m 32M -cdrom build/xuraos-0.2.0-x86_64.iso -boot d -monitor stdio
+qemu-system-x86_64 -machine pc -cpu qemu64 -m 32M -cdrom build/xuraos-0.4.0-x86_64.iso -boot d -monitor stdio
 ```
 
 待 XuraOS 出现命令提示符，在宿主机终端的 QEMU Monitor 中输入 `info registers`，可以找到类似以下寄存器状态。

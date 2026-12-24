@@ -106,3 +106,67 @@ gdt_descriptor:
     .long gdt - long_mode_setup + BASE
 cpu_message:
     .asciz "XuraOS requires an x86-64 CPU."
+
+# Real-mode helper called by the first stage before entering protected mode.
+# Boot information at 0x5000: count (u16), complete (u16), then entries
+# beginning at 0x5010. Each entry contains base, length, type and attributes.
+.org 512
+.code16
+e820_query:
+    pushfw
+    pushal
+    pushw %ds
+    pushw %es
+    xorw %ax, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, 0x5000
+    movw %ax, 0x5002
+    movw $0x5010, %di
+    xorl %ebx, %ebx
+    sti
+
+e820_next:
+    movl $1, 20(%di)
+    movl $0xe820, %eax
+    movl $0x534d4150, %edx
+    movl $24, %ecx
+    pushw %di
+    pushw %ds
+    pushw %es
+    int $0x15
+    popw %es
+    popw %ds
+    popw %di
+    jc e820_carry
+    cmpl $0x534d4150, %eax
+    jne e820_done
+    cmpl $20, %ecx
+    jb e820_done
+    cmpl $24, %ecx
+    ja e820_done
+    je e820_record
+    # Older BIOSes return the 20-byte record without extended attributes.
+    movl $1, 20(%di)
+e820_record:
+    incw 0x5000
+    testl %ebx, %ebx
+    jz e820_complete
+    cmpw $128, 0x5000
+    jae e820_done
+    addw $24, %di
+    jmp e820_next
+
+e820_carry:
+    # Some firmware signals the end by setting CF on the following call.
+    cmpw $0, 0x5000
+    je e820_done
+e820_complete:
+    movw $1, 0x5002
+e820_done:
+    cli
+    popw %es
+    popw %ds
+    popal
+    popfw
+    lret

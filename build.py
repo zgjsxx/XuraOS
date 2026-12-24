@@ -14,7 +14,7 @@ LONG_MODE_SIZE = 1024
 SECTOR = 512
 ISO_BLOCK = 2048
 FLOPPY_SIZE = 1440 * 1024
-VERSION = "0.2.0"
+VERSION = "0.4.0"
 
 
 def toolchain(directory):
@@ -143,16 +143,23 @@ def main():
     run(tools["as"], "--64", ROOT / "boot/long_mode.s", "-o", "long_mode.o")
     run(tools["objcopy"], "-O", "binary", "-j", ".text", "long_mode.o", "long_mode.bin")
     run(tools["as"], "--64", ROOT / "kernel/entry.s", "-o", "entry.o")
-    run(tools["gcc"], "-m64", "-march=x86-64", "-mabi=sysv", "-mno-red-zone",
-        "-ffreestanding", "-fno-pie", "-fno-pic",
-        "-fno-stack-protector", "-fno-leading-underscore", "-fno-asynchronous-unwind-tables",
-        "-fno-unwind-tables", "-fno-builtin", "-mno-sse", "-mno-mmx", "-Os",
-        "-Wall", "-Wextra", "-Werror", "-c", ROOT / "kernel/kernel.c", "-o", "kernel.o")
+    run(tools["as"], "--64", ROOT / "kernel/interrupt_stubs.s", "-o", "interrupt_stubs.o")
+    compiler_options = [
+        "-m64", "-march=x86-64", "-mabi=sysv", "-mno-red-zone",
+        "-ffreestanding", "-fno-pie", "-fno-pic", "-fno-stack-protector",
+        "-fno-leading-underscore", "-fno-asynchronous-unwind-tables", "-fno-unwind-tables",
+        "-fno-builtin", "-mno-sse", "-mno-mmx", "-Os", "-Wall", "-Wextra", "-Werror",
+    ]
+    modules = ("kernel", "interrupts", "memory", "heap", "memory_test")
+    for module in modules:
+        run(tools["gcc"], *compiler_options, "-c", ROOT / f"kernel/{module}.c",
+            "-o", f"{module}.o")
     linker_options = ["-m", "i386pep", "--image-base", "0", "--disable-reloc-section",
                       "--section-alignment", "16", "--file-alignment", "16"] if is_windows_target else [
                           "-m", "elf_x86_64", "--build-id=none"]
     run(tools["ld"], *linker_options, "-T", ROOT / "kernel/link.ld",
-        "-o", "kernel.linked", "entry.o", "kernel.o")
+        "-o", "kernel.linked", "entry.o", *(f"{module}.o" for module in modules),
+        "interrupt_stubs.o")
     run(tools["objcopy"], "-O", "binary", "kernel.linked", "kernel.bin")
 
     boot = (BUILD / "boot.bin").read_bytes()

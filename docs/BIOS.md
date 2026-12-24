@@ -1,6 +1,6 @@
 # 按下开机键之后，XuraOS 是怎么跑起来的？
 
-从零认识传统 BIOS，适用于 XuraOS 0.2.0。
+从零认识传统 BIOS，适用于 XuraOS 0.4.0。
 
 假设你第一次体验 XuraOS，虚拟机里有一块空白硬盘，另挂载了一个 XuraOS 安装 ISO（可以把 ISO 文件理解为一张虚拟的安装光盘）。
 
@@ -231,10 +231,12 @@ XuraOS 明明是一个 64 位操作系统，可它的第一条指令却在 16 �
 
 刚启动时我们只需要使用低地址内存，于是 XuraOS 建立了一组初始页表，让前 2 MiB 内存中的地址能够保持一一对应。这就是**恒等映射**。
 
-CPU 最终从 `0x10400` 处执行 64 位内核入口，继而运行 [kernel/kernel.c](../kernel/kernel.c) 里的 `kernel_main` 函数。它初始化显示、键盘和串口等设备，显示熟悉的命令行提示符。
+CPU 最终从 `0x10400` 处执行 64 位内核入口，继而运行 [kernel/kernel.c](../kernel/kernel.c) 里的 `kernel_main` 函数。它初始化控制台、中断描述符表、定时器、键盘和内存管理，再显示熟悉的命令行提示符。
 
 ```text
-XuraOS 0.2.0 | x86-64
+XuraOS 0.4.0 | x86-64
+Interrupts ready: PIT and PS/2 keyboard
+Memory ready: PMM, VMM and kernel heap
 Type 'help' for commands.
 
 xura>
@@ -242,7 +244,39 @@ xura>
 
 从 BIOS 读取第一个扇区到 XuraOS 命令行出现，我们已经走完了一次完整的启动过程。
 
+### 启动全过程回顾
+
+**第一阶段 — 16 位实模式**（[boot/boot.s](../boot/boot.s)）
+
+1. BIOS 将第一阶段的 512 字节加载到 `0x7C00` 并开始执行。
+2. 统一段地址表示方式，初始化段寄存器、栈，保存启动设备编号。
+3. 将第一阶段复制到 `0x20000`，读取 LBA 1–64 到其后，保留安装需要的系统映像。
+4. 将第二阶段与内核从副本复制到 `0x10000`，内核入口位于 `0x10400`。
+5. 在实模式调用位于 `0x10200` 的辅助程序，通过 BIOS E820 将物理内存地图保存到 `0x5000`。
+6. 加载 GDT，设置 `CR0.PE` 并远跳转到 32 位代码段。
+
+**第二阶段 — 32 位保护模式**（[boot/long_mode.s](../boot/long_mode.s)）
+
+1. 第一阶段完成数据段和栈设置，然后跳转到 `0x10000`。
+2. 检测 CPU 是否支持 64 位模式，并启用 A20 地址线。
+3. 在 `0x30000`、`0x31000` 和 `0x32000` 建立初始页表。
+4. 设置 PAE、CR3 和长模式使能标志，加载包含 64 位代码段的 GDT。
+5. 开启分页，远跳转至 64 位代码段，再跳转到内核入口 `0x10400`。
+
+**第三阶段 — 64 位内核**（[kernel/entry.s](../kernel/entry.s) 与 [kernel/kernel.c](../kernel/kernel.c)）
+
+1. 清零 BSS（存放初始值为零的全局变量和静态变量），调整栈。
+2. 进入 `kernel_main()`。
+3. 初始化 VGA 屏幕和串口。
+4. 建立 IDT，初始化 PIC、PIT 和 PS/2 键盘控制器，打开需要的中断。
+5. 使用 E820 内存地图扩展恒等映射，初始化物理页、虚拟页和内核堆管理。
+6. 进入支持键盘及串口输入的命令行。
+
+无论从 ISO 还是已经安装的硬盘启动，XuraOS 都会依次经过这三个阶段。
+
 如果想弄清楚为什么保护模式需要 GDT、寻址方式如何变化、64 位模式为什么需要页表，可以继续阅读 [实模式、保护模式与 64 位模式](CPU_MODES.md)。
+
+内核打开中断后，CPU 可以响应键盘和定时器发来的通知，相关原理见 [中断与异常入门](INTERRUPTS.md)。内存布局及分配原理见 [内存管理入门](MEMORY.md)。
 
 ## 第七节　从 ISO 安装之后，下一次怎么启动？
 
@@ -261,8 +295,10 @@ Installation complete. Detach the ISO and boot the IDE disk.
 这时屏幕显示的启动方式变成了 `Installed disk session`。
 
 ```text
-XuraOS 0.2.0 | x86-64
+XuraOS 0.4.0 | x86-64
 Installed disk session
+Interrupts ready: PIT and PS/2 keyboard
+Memory ready: PMM, VMM and kernel heap
 Type 'help' for commands.
 
 xura>
@@ -275,7 +311,7 @@ xura>
 先按照 [README](../README.md#构建) 中的说明构建系统，然后在项目根目录打开终端，运行以下命令。
 
 ```sh
-qemu-system-x86_64 -machine pc -cpu qemu64 -m 32M -cdrom build/xuraos-0.2.0-x86_64.iso -boot d -monitor stdio
+qemu-system-x86_64 -machine pc -cpu qemu64 -m 32M -cdrom build/xuraos-0.4.0-x86_64.iso -boot d -monitor stdio
 ```
 
 QEMU 会打开一个运行 XuraOS 的虚拟机窗口，同时在原来的终端提供一个控制虚拟机的命令行，它叫做 QEMU Monitor。
@@ -302,7 +338,7 @@ xp /2bx 0x7dfe
 xp /8bx 0x7c00
 ```
 
-XuraOS 0.2.0 的测试输出为
+XuraOS 0.4.0 的测试输出为
 
 ```text
 0000000000007c00: 0xea 0x05 0x7c 0x00 0x00 0xfa 0x31 0xc0
