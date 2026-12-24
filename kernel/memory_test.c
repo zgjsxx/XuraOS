@@ -1,5 +1,6 @@
 #include "memory.h"
 #include "console.h"
+#include "interrupts.h"
 
 #define TEST_VIRTUAL 0x2000000000ull
 #define HIGH_TEST_VIRTUAL (TEST_VIRTUAL + 0x400000)
@@ -142,10 +143,13 @@ static int test_high_memory(void) {
 }
 
 void memory_selftest(void) {
+    /* Keep the allocator's before/after checks consistent with task cleanup. */
+    u64 flags = irq_save();
     int physical = test_physical();
     int virtual_memory = test_virtual();
     int heap = test_heap();
     int high = test_high_memory();
+    irq_restore(flags);
     print(physical ? "PMM allocation/release: PASS\n" : "PMM allocation/release: FAIL\n");
     print(virtual_memory ? "VMM map/unmap: PASS\n" : "VMM map/unmap: FAIL\n");
     print(heap ? "Kernel heap allocation/reuse: PASS\n" : "Kernel heap allocation/reuse: FAIL\n");

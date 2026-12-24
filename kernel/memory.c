@@ -1,5 +1,6 @@
 #include "memory.h"
 #include "console.h"
+#include "interrupts.h"
 
 #define E820_ADDRESS 0x5000
 #define E820_ENTRIES 128
@@ -14,6 +15,7 @@
 #define BOOT_PD_COUNT (PHYSICAL_CAP / GIGABYTE)
 #define PAGE_PRESENT 1ull
 #define PAGE_WRITABLE 2ull
+#define PAGE_USER 4ull
 #define PAGE_LARGE 0x80ull
 #define PAGE_ADDRESS_MASK 0x000ffffffffff000ull
 #define LOWER_CANONICAL_END 0x0000800000000000ull
@@ -46,6 +48,7 @@ static u32 usable_count;
 static u32 next_free_page;
 static u64 bitmap_base;
 static u64 bitmap_size;
+static u64 user_data_flags;
 
 static u64 align_up(u64 address, u64 alignment) {
     return (address + alignment - 1) & ~(alignment - 1);
@@ -146,7 +149,17 @@ static void flush_page(u64 address) {
 }
 
 static void flush_address_space(void) {
-    __asm__ volatile ("mov %0, %%cr3" : : "r"(PML4_ADDRESS) : "memory");
+    u64 root;
+    __asm__ volatile ("mov %%cr3, %0; mov %0, %%cr3" : "=&r"(root) : : "memory");
+}
+
+void activate_address_space(u64 root) {
+    u64 current;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(current));
+    if (!root)
+        root = PML4_ADDRESS;
+    if (current != root)
+        __asm__ volatile ("mov %0, %%cr3" : : "r"(root) : "memory");
 }
 
 /* Extend the bootstrap identity map using up to 64 page-directory pages at
@@ -242,7 +255,7 @@ int memory_init(void) {
     return 1;
 }
 
-u64 pmm_alloc_page_above(u64 minimum) {
+static u64 pmm_alloc_page_above_locked(u64 minimum) {
     if (free_count == 0)
         return 0;
     if (minimum >= pmm_managed_limit())
@@ -263,6 +276,13 @@ u64 pmm_alloc_page_above(u64 minimum) {
     return 0;
 }
 
+u64 pmm_alloc_page_above(u64 minimum) {
+    u64 flags = irq_save();
+    u64 result = pmm_alloc_page_above_locked(minimum);
+    irq_restore(flags);
+    return result;
+}
+
 u64 pmm_alloc_page(void) {
     return pmm_alloc_page_above(0);
 }
@@ -274,7 +294,7 @@ static int page_is_allocated(u64 physical) {
     return bit_get(usable_bitmap, page) && bit_get(allocated_bitmap, page);
 }
 
-int pmm_free_page(u64 physical) {
+static int pmm_free_page_locked(u64 physical) {
     if (!page_is_allocated(physical))
         return 0;
     u32 page = (u32)(physical / PAGE_SIZE);
@@ -283,6 +303,13 @@ int pmm_free_page(u64 physical) {
     if (page < next_free_page)
         next_free_page = page;
     return 1;
+}
+
+int pmm_free_page(u64 physical) {
+    u64 flags = irq_save();
+    int result = pmm_free_page_locked(physical);
+    irq_restore(flags);
+    return result;
 }
 
 u32 pmm_free_pages(void) {
@@ -298,7 +325,7 @@ static unsigned table_index(u64 address, unsigned level) {
 }
 
 static int dynamic_address(u64 address) {
-    return address >= VMM_DYNAMIC_BASE && address < LOWER_CANONICAL_END &&
+    return address >= VMM_DYNAMIC_BASE && address < USER_BASE &&
            address != VMM_FAULT_ADDRESS && !(address & (PAGE_SIZE - 1));
 }
 
@@ -307,7 +334,136 @@ static void clear_page(u64 *table) {
         table[i] = 0;
 }
 
-int vmm_map(u64 virtual_address, u64 physical_address) {
+void user_space_init(void) {
+    u32 features;
+    __asm__ volatile ("cpuid" : "=d"(features) : "a"(0x80000001u) : "rbx", "rcx");
+    if (features & (1u << 20)) {
+        u32 low, high;
+        __asm__ volatile ("rdmsr" : "=a"(low), "=d"(high) : "c"(0xc0000080u));
+        low |= 1u << 11;
+        __asm__ volatile ("wrmsr" : : "a"(low), "d"(high), "c"(0xc0000080u) : "memory");
+        user_data_flags = 1ull << 63;
+    }
+    /* The kernel uses only general registers. Trap floating-point/SIMD
+       instructions until the scheduler supports per-process FPU state. */
+    u64 cr0;
+    __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
+    cr0 |= (1ull << 16) | (1ull << 3);
+    __asm__ volatile ("mov %0, %%cr0" : : "r"(cr0) : "memory");
+}
+
+int user_nx_enabled(void) {
+    return user_data_flags != 0;
+}
+
+/* The shared kernel subtree is supervisor-only. Each user root owns a
+   separate PML4[1] subtree, with a read-only image and two writable pages. */
+u64 user_space_create(const u8 *image, u64 size) {
+    if (!size || size > PAGE_SIZE)
+        return 0;
+    u64 frames[7];
+    unsigned count = 0;
+    while (count < 7) {
+        u64 page = pmm_alloc_page();
+        if (!page) {
+            while (count)
+                pmm_free_page(frames[--count]);
+            return 0;
+        }
+        frames[count++] = page;
+        clear_page((u64 *)page);
+    }
+    u64 *root = (u64 *)frames[0];
+    u64 *pdpt = (u64 *)frames[1];
+    u64 *pd = (u64 *)frames[2];
+    u64 *pt = (u64 *)frames[3];
+    u64 flags = PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER;
+    root[0] = *(const u64 *)PML4_ADDRESS;
+    root[1] = frames[1] | flags;
+    pdpt[0] = frames[2] | flags;
+    pd[0] = frames[3] | flags;
+    pt[0] = frames[4] | PAGE_PRESENT | PAGE_USER;
+    pt[1] = frames[5] | flags | user_data_flags;
+    pt[3] = frames[6] | flags | user_data_flags;
+    for (u64 i = 0; i < size; i++)
+        ((u8 *)frames[4])[i] = image[i];
+    return frames[0];
+}
+
+static u64 *user_table(u64 entry) {
+    return (u64 *)(entry & PAGE_ADDRESS_MASK);
+}
+
+static u64 *user_pt(u64 root) {
+    u64 *pdpt = user_table(((u64 *)root)[1]);
+    u64 *pd = user_table(pdpt[0]);
+    return user_table(pd[0]);
+}
+
+/* Only the running process can change its private user page table. */
+u64 user_alloc_page(u64 root) {
+    u64 *pt = user_pt(root);
+    for (unsigned i = 4; i < 4 + USER_HEAP_PAGES; i++) {
+        if (pt[i] & PAGE_PRESENT)
+            continue;
+        u64 page = pmm_alloc_page();
+        if (!page)
+            return 0;
+        clear_page((u64 *)page);
+        pt[i] = page | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | user_data_flags;
+        u64 address = USER_BASE + i * PAGE_SIZE;
+        flush_page(address);
+        return address;
+    }
+    return 0;
+}
+
+int user_free_page(u64 root, u64 address) {
+    if (address < USER_STACK_TOP || address >= USER_END || (address & (PAGE_SIZE - 1)))
+        return 0;
+    u64 *slot = &user_pt(root)[table_index(address, 3)];
+    if (!(*slot & PAGE_PRESENT))
+        return 0;
+    u64 page = (u64)user_table(*slot);
+    *slot = 0;
+    flush_page(address);
+    return pmm_free_page(page);
+}
+
+void user_space_destroy(u64 root) {
+    u64 *pdpt = user_table(((u64 *)root)[1]);
+    u64 *pd = user_table(pdpt[0]);
+    u64 *pt = user_table(pd[0]);
+    for (unsigned i = 0; i < 4 + USER_HEAP_PAGES; i++) {
+        if (pt[i] & PAGE_PRESENT)
+            pmm_free_page((u64)user_table(pt[i]));
+    }
+    pmm_free_page((u64)pt);
+    pmm_free_page((u64)pd);
+    pmm_free_page((u64)pdpt);
+    pmm_free_page(root);
+}
+
+int user_copy_from(u64 root, u8 *buffer, u64 address, u64 size) {
+    if (address < USER_BASE || address >= USER_END || size > USER_END - address)
+        return 0;
+    const u64 *pt = (const u64 *)root;
+    for (unsigned level = 0; level < 3; level++) {
+        u64 entry = pt[table_index(address, level)];
+        if ((entry & (PAGE_PRESENT | PAGE_USER)) != (PAGE_PRESENT | PAGE_USER))
+            return 0;
+        pt = user_table(entry);
+    }
+    for (u64 i = 0; i < size; i++) {
+        u64 entry = pt[table_index(address + i, 3)];
+        if ((entry & (PAGE_PRESENT | PAGE_USER)) != (PAGE_PRESENT | PAGE_USER))
+            return 0;
+        buffer[i] = ((const u8 *)user_table(entry))[(address + i) & (PAGE_SIZE - 1)];
+    }
+    return 1;
+}
+
+static int vmm_map_locked(u64 virtual_address, u64 physical_address) {
     if (!dynamic_address(virtual_address) || !page_is_allocated(physical_address))
         return 0;
     u64 *table = (u64 *)PML4_ADDRESS;
@@ -347,6 +503,13 @@ rollback:
     return 0;
 }
 
+int vmm_map(u64 virtual_address, u64 physical_address) {
+    u64 flags = irq_save();
+    int result = vmm_map_locked(virtual_address, physical_address);
+    irq_restore(flags);
+    return result;
+}
+
 static int table_empty(const u64 *table) {
     for (unsigned i = 0; i < 512; i++) {
         if (table[i] & PAGE_PRESENT)
@@ -355,7 +518,7 @@ static int table_empty(const u64 *table) {
     return 1;
 }
 
-u64 vmm_unmap(u64 virtual_address) {
+static u64 vmm_unmap_locked(u64 virtual_address) {
     if (!dynamic_address(virtual_address))
         return 0;
     u64 *table = (u64 *)PML4_ADDRESS;
@@ -392,7 +555,14 @@ u64 vmm_unmap(u64 virtual_address) {
     return physical;
 }
 
-int vmm_translate(u64 virtual_address, u64 *physical_address) {
+u64 vmm_unmap(u64 virtual_address) {
+    u64 flags = irq_save();
+    u64 result = vmm_unmap_locked(virtual_address);
+    irq_restore(flags);
+    return result;
+}
+
+static int vmm_translate_locked(u64 virtual_address, u64 *physical_address) {
     if (!physical_address || virtual_address >= LOWER_CANONICAL_END)
         return 0;
     const u64 *table = (const u64 *)PML4_ADDRESS;
@@ -415,7 +585,15 @@ int vmm_translate(u64 virtual_address, u64 *physical_address) {
     return 0;
 }
 
+int vmm_translate(u64 virtual_address, u64 *physical_address) {
+    u64 flags = irq_save();
+    int result = vmm_translate_locked(virtual_address, physical_address);
+    irq_restore(flags);
+    return result;
+}
+
 void memory_print_stats(void) {
+    u32 available = pmm_free_pages();
     print("E820 entries: ");
     print_number(boot_map->count);
     print("\nManaged address limit: ");
@@ -423,11 +601,11 @@ void memory_print_stats(void) {
     print("\nUsable pages: ");
     print_number(usable_count);
     print("\nFree pages: ");
-    print_number(free_count);
+    print_number(available);
     print("\nAllocated pages: ");
-    print_number(usable_count - free_count);
+    print_number(usable_count - available);
     print("\nFree memory: ");
-    print_number((u64)free_count * PAGE_SIZE / 1024 / 1024);
+    print_number((u64)available * PAGE_SIZE / 1024 / 1024);
     print(" MiB\nPage bitmap base: ");
     print_hex(bitmap_base);
     print("\n");

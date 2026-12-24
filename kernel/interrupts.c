@@ -1,6 +1,7 @@
 #include "interrupts.h"
 #include "console.h"
 #include "io.h"
+#include "tasks.h"
 
 #define IDT_ENTRIES 256
 #define PIC_MASTER 0x20
@@ -29,13 +30,6 @@ struct idt_pointer {
     u64 base;
 } __attribute__((packed));
 
-/* Must match the registers and normalized fields in interrupt_stubs.s. */
-struct interrupt_frame {
-    u64 r15, r14, r13, r12, r11, r10, r9, r8;
-    u64 rdi, rsi, rbp, rdx, rcx, rbx, rax;
-    u64 vector, error, rip, cs, rflags, rsp, ss;
-};
-
 _Static_assert(sizeof(struct idt_gate) == 16, "Invalid x86-64 IDT gate");
 _Static_assert(sizeof(struct idt_pointer) == 10, "Invalid x86-64 IDTR");
 _Static_assert(__builtin_offsetof(struct interrupt_frame, vector) == 15 * 8,
@@ -56,7 +50,7 @@ static void idt_init(void) {
         idt[i].offset_low = (u16)address;
         idt[i].selector = 0x08;
         idt[i].ist = 0;
-        idt[i].attributes = 0x8e; /* present, ring 0, interrupt gate */
+        idt[i].attributes = i == USER_CALL_VECTOR ? 0xee : 0x8e;
         idt[i].offset_middle = (u16)(address >> 16);
         idt[i].offset_high = (u32)(address >> 32);
         idt[i].reserved = 0;
@@ -222,25 +216,31 @@ static __attribute__((noreturn)) void halt_on_fault(void) {
         __asm__ volatile ("cli; hlt");
 }
 
-void interrupt_dispatch(const struct interrupt_frame *frame) {
+struct interrupt_frame *interrupt_dispatch(struct interrupt_frame *frame) {
     unsigned vector = (unsigned)frame->vector;
+    if ((frame->cs & 3) == 3 && (vector == USER_CALL_VECTOR ||
+        (vector < 32 && vector != 2 && vector != 8 && vector != 18)))
+        return task_user_interrupt(frame);
     if (vector < 32) {
         report_exception(frame);
         if (vector == 3) {
             print("Returning from breakpoint.\n");
-            return;
+            return frame;
         }
         halt_on_fault();
     }
     if (vector < IRQ_BASE + 16) {
         unsigned irq = vector - IRQ_BASE;
-        if (irq == 0)
+        if (irq == 0) {
             timer_ticks++;
-        else if (irq == 1)
+            console_poll_input();
+        } else if (irq == 1)
             keyboard_irq();
         pic_eoi(irq);
-        return;
+        return irq == 0 ? task_on_tick(frame, timer_ticks) : frame;
     }
+    if (vector == TASK_YIELD_VECTOR)
+        return task_on_yield(frame);
     print("\nUnexpected interrupt vector ");
     print_number(vector);
     print("\n");

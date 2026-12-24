@@ -1,0 +1,356 @@
+#include "tasks.h"
+#include "memory.h"
+#include "console.h"
+
+#define TASK_COUNT (TASK_MAX_BACKGROUND + 2u)
+#define STACK_PAGES 4u
+#define STACK_SIZE (STACK_PAGES * PAGE_SIZE)
+#define STACK_REGION 0x3000000000ull
+#define STACK_STRIDE (STACK_SIZE + PAGE_SIZE)
+#define IDLE_SLOT (TASK_COUNT - 1)
+
+enum task_state { UNUSED, READY, RUNNING, SLEEPING, EXITED };
+
+struct task {
+    u64 id;
+    const char *name;
+    enum task_state state;
+    struct interrupt_frame *frame;
+    struct user_process *process;
+    void (*entry)(void *);
+    void *argument;
+    u64 wake;
+    u64 ticks;
+    u64 switches;
+    unsigned slice;
+};
+
+static struct task tasks[TASK_COUNT];
+static u8 idle_stack[4096] __attribute__((aligned(16)));
+static unsigned current;
+static u64 next_id = 2;
+static u64 context_switches;
+static int initialized;
+
+static u64 stack_base(unsigned slot) {
+    return STACK_REGION + slot * STACK_STRIDE + PAGE_SIZE;
+}
+
+static void release_stack(unsigned slot, unsigned pages) {
+    for (unsigned page = 0; page < pages; page++) {
+        u64 physical = vmm_unmap(stack_base(slot) + page * PAGE_SIZE);
+        if (physical)
+            pmm_free_page(physical);
+    }
+}
+
+static int allocate_stack(unsigned slot) {
+    for (unsigned page = 0; page < STACK_PAGES; page++) {
+        u64 physical = pmm_alloc_page();
+        if (!physical || !vmm_map(stack_base(slot) + page * PAGE_SIZE, physical)) {
+            if (physical)
+                pmm_free_page(physical);
+            release_stack(slot, page);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void task_start(void) {
+    struct task *task = &tasks[current];
+    task->entry(task->argument);
+    task_exit();
+}
+
+static void idle(void *unused) {
+    (void)unused;
+    for (;;)
+        __asm__ volatile ("sti; hlt" : : : "memory");
+}
+
+static void initialize_frame(struct task *task, u64 stack_top) {
+    /* At a SysV function entry, RSP is 8 modulo 16. The synthetic return
+       address is never used because task_start calls task_exit. */
+    u64 rsp = stack_top - 8;
+    *(u64 *)rsp = 0;
+    struct interrupt_frame *frame = (struct interrupt_frame *)(rsp - sizeof(*frame));
+    *frame = (struct interrupt_frame){0};
+    frame->rip = (u64)task_start;
+    frame->cs = 0x08;
+    frame->rflags = 0x202;
+    frame->rsp = rsp;
+    frame->ss = 0x10;
+    task->frame = frame;
+}
+
+void tasks_init(void) {
+    u64 flags = irq_save();
+    user_init();
+    tasks[0] = (struct task){.id = 1, .name = "shell", .state = RUNNING,
+                            .switches = 1};
+    tasks[IDLE_SLOT] = (struct task){.name = "idle", .state = READY, .entry = idle};
+    initialize_frame(&tasks[IDLE_SLOT], (u64)idle_stack + sizeof(idle_stack));
+    initialized = 1;
+    irq_restore(flags);
+}
+
+/* Called only with interrupts disabled, on a different stack from the
+   exited task. A slot becomes reusable only after its mappings are gone. */
+static void reap_exited(void) {
+    for (unsigned slot = 1; slot < IDLE_SLOT; slot++) {
+        if (slot != current && tasks[slot].state == EXITED) {
+            if (tasks[slot].process)
+                user_space_destroy(tasks[slot].process->root);
+            release_stack(slot, STACK_PAGES);
+            tasks[slot] = (struct task){0};
+        }
+    }
+}
+
+static u64 create_task(const char *name, void (*entry)(void *), void *argument,
+                       struct user_process *process, u64 mode, u64 value) {
+    u64 flags = irq_save();
+    reap_exited();
+    u64 id = 0;
+    for (unsigned slot = 1; slot < IDLE_SLOT; slot++) {
+        if (tasks[slot].state != UNUSED)
+            continue;
+        if (!allocate_stack(slot))
+            break;
+        struct task *task = &tasks[slot];
+        *task = (struct task){.name = name, .entry = entry, .argument = argument,
+                              .process = process};
+        initialize_frame(task, stack_base(slot) + STACK_SIZE);
+        if (process && !user_load(process, task->frame, mode, value)) {
+            release_stack(slot, STACK_PAGES);
+            *task = (struct task){0};
+            break;
+        }
+        task->id = id = next_id++;
+        task->state = READY;
+        break;
+    }
+    irq_restore(flags);
+    return id;
+}
+
+u64 task_create(const char *name, void (*entry)(void *), void *argument) {
+    if (!initialized || !name || !entry)
+        return 0;
+    return create_task(name, entry, argument, 0, 0, 0);
+}
+
+u64 task_create_user(struct user_process *process, u64 mode, u64 argument) {
+    if (!initialized || !process)
+        return 0;
+    return create_task("user", 0, 0, process, mode, argument);
+}
+
+static struct interrupt_frame *schedule(struct interrupt_frame *frame) {
+    struct task *previous = &tasks[current];
+    previous->frame = frame;
+    previous->slice = 0;
+    if (previous->state == RUNNING)
+        previous->state = READY;
+
+    unsigned selected = IDLE_SLOT;
+    for (unsigned step = 1; step <= TASK_COUNT; step++) {
+        unsigned slot = (current + step) % TASK_COUNT;
+        if (slot != IDLE_SLOT && tasks[slot].state == READY) {
+            selected = slot;
+            break;
+        }
+    }
+    if (selected != current) {
+        context_switches++;
+        tasks[selected].switches++;
+    }
+    current = selected;
+    tasks[current].state = RUNNING;
+    struct user_process *process = tasks[current].process;
+    if (process)
+        user_set_kernel_stack(stack_base(current) + STACK_SIZE);
+    activate_address_space(process ? process->root : 0);
+    return tasks[current].frame;
+}
+
+static void sleep_current(u64 ticks) {
+    if (ticks > 0x7fffffffffffffffull)
+        ticks = 0x7fffffffffffffffull;
+    tasks[current].wake = interrupts_ticks() + ticks;
+    tasks[current].state = SLEEPING;
+}
+
+struct interrupt_frame *task_user_interrupt(struct interrupt_frame *frame) {
+    struct task *task = &tasks[current];
+    struct user_process *process = task->process;
+    if (frame->vector != USER_CALL_VECTOR) {
+        process->fault = (unsigned)frame->vector;
+        process->error = frame->error;
+        if (frame->vector == 14)
+            __asm__ volatile ("mov %%cr2, %0" : "=r"(process->address));
+        task->state = EXITED;
+        return schedule(frame);
+    }
+    switch (frame->rax) {
+    case SYS_GETPID:
+        frame->rax = task->id;
+        return frame;
+    case SYS_WRITE:
+        frame->rax = user_write(process->root, frame->rdi, frame->rsi);
+        return frame;
+    case SYS_ALLOC_PAGE:
+        frame->rax = user_alloc_page(process->root);
+        return frame;
+    case SYS_FREE_PAGE:
+        frame->rax = user_free_page(process->root, frame->rdi) ? 0 : (u64)-1;
+        return frame;
+    case SYS_TICKS:
+        frame->rax = interrupts_ticks();
+        return frame;
+    case SYS_SLEEP:
+        if (frame->rdi)
+            sleep_current(frame->rdi);
+        break;
+    case SYS_YIELD:
+        break;
+    case SYS_EXIT:
+        process->status = frame->rdi;
+        task->state = EXITED;
+        break;
+    default:
+        frame->rax = (u64)-1;
+        return frame;
+    }
+    frame->rax = 0;
+    return schedule(frame);
+}
+
+struct interrupt_frame *task_on_tick(struct interrupt_frame *frame, u64 now) {
+    if (!initialized)
+        return frame;
+    reap_exited();
+    int woke = 0;
+    for (unsigned slot = 0; slot < IDLE_SLOT; slot++) {
+        if (tasks[slot].state == SLEEPING && (long long)(now - tasks[slot].wake) >= 0) {
+            tasks[slot].state = READY;
+            woke = 1;
+        }
+    }
+    struct task *task = &tasks[current];
+    task->ticks++;
+    if (++task->slice >= TASK_QUANTUM || (current == IDLE_SLOT && woke)) {
+        if (task->process && (frame->cs & 3) == 3)
+            task->process->preemptions++;
+        return schedule(frame);
+    }
+    return frame;
+}
+
+struct interrupt_frame *task_on_yield(struct interrupt_frame *frame) {
+    if (!initialized)
+        return frame;
+    reap_exited();
+    return schedule(frame);
+}
+
+void task_yield(void) {
+    __asm__ volatile ("int $0x80" : : : "memory");
+}
+
+void task_sleep(u64 ticks) {
+    if (!ticks) {
+        task_yield();
+        return;
+    }
+    u64 flags = irq_save();
+    sleep_current(ticks);
+    task_yield();
+    irq_restore(flags);
+}
+
+void task_exit(void) {
+    irq_save();
+    tasks[current].state = EXITED;
+    task_yield();
+    for (;;)
+        __asm__ volatile ("cli; hlt");
+}
+
+int task_alive(u64 id) {
+    u64 flags = irq_save();
+    reap_exited();
+    int alive = 0;
+    for (unsigned slot = 0; slot < IDLE_SLOT; slot++) {
+        if (tasks[slot].state != UNUSED && tasks[slot].id == id) {
+            alive = 1;
+            break;
+        }
+    }
+    irq_restore(flags);
+    return alive;
+}
+
+unsigned task_count(void) {
+    u64 flags = irq_save();
+    reap_exited();
+    unsigned count = 0;
+    for (unsigned slot = 0; slot < IDLE_SLOT; slot++) {
+        if (tasks[slot].state != UNUSED)
+            count++;
+    }
+    irq_restore(flags);
+    return count;
+}
+
+void task_list(void) {
+    static const char *const state_names[] = {"unused", "ready", "running", "sleeping", "exited"};
+    struct task snapshot[TASK_COUNT];
+    u64 flags = irq_save();
+    reap_exited();
+    for (unsigned slot = 0; slot < TASK_COUNT; slot++)
+        snapshot[slot] = tasks[slot];
+    u64 switches = context_switches;
+    irq_restore(flags);
+    print("ID  State  CPU ticks  Switch-ins  Name\n");
+    for (unsigned slot = 0; slot < TASK_COUNT; slot++) {
+        const struct task *task = &snapshot[slot];
+        if (task->state == UNUSED)
+            continue;
+        print_number(task->id);
+        print("  ");
+        print(state_names[task->state]);
+        print("  ");
+        print_number(task->ticks);
+        print("  ");
+        print_number(task->switches);
+        print("  ");
+        print(task->name);
+        print("\n");
+    }
+    print("Context switches: ");
+    print_number(switches);
+    print("\n");
+}
+
+static void demo_worker(void *unused) {
+    (void)unused;
+    for (unsigned round = 0; round < 5; round++) {
+        u64 start = interrupts_ticks();
+        while (interrupts_ticks() - start < 20)
+            __asm__ volatile ("pause");
+        task_sleep(40);
+    }
+}
+
+void task_spawn_demo(void) {
+    u64 id = task_create("demo", demo_worker, 0);
+    if (!id) {
+        print("Unable to create task.\n");
+        return;
+    }
+    print("Started demo task ");
+    print_number(id);
+    print(".\n");
+}

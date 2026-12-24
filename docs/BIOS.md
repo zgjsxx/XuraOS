@@ -1,6 +1,6 @@
 # 按下开机键之后，XuraOS 是怎么跑起来的？
 
-从零认识传统 BIOS，适用于 XuraOS 0.4.0。
+从零认识传统 BIOS，适用于 XuraOS 0.6.1。
 
 假设你第一次体验 XuraOS，虚拟机里有一块空白硬盘，另挂载了一个 XuraOS 安装 ISO（可以把 ISO 文件理解为一张虚拟的安装光盘）。
 
@@ -231,12 +231,14 @@ XuraOS 明明是一个 64 位操作系统，可它的第一条指令却在 16 �
 
 刚启动时我们只需要使用低地址内存，于是 XuraOS 建立了一组初始页表，让前 2 MiB 内存中的地址能够保持一一对应。这就是**恒等映射**。
 
-CPU 最终从 `0x10400` 处执行 64 位内核入口，继而运行 [kernel/kernel.c](../kernel/kernel.c) 里的 `kernel_main` 函数。它初始化控制台、中断描述符表、定时器、键盘和内存管理，再显示熟悉的命令行提示符。
+CPU 最终从 `0x10400` 处执行 64 位内核入口，继而运行 [kernel/kernel.c](../kernel/kernel.c) 里的 `kernel_main` 函数。它初始化控制台、中断描述符表、定时器、键盘、内存管理和任务调度器，再显示熟悉的命令行提示符。
 
 ```text
-XuraOS 0.4.0 | x86-64
+XuraOS 0.6.1 | x86-64
 Interrupts ready: PIT and PS/2 keyboard
 Memory ready: PMM, VMM and kernel heap
+Scheduler ready: round robin, 5 ticks
+User mode ready: Ring 3 and int 0x81
 Type 'help' for commands.
 
 xura>
@@ -270,13 +272,14 @@ xura>
 3. 初始化 VGA 屏幕和串口。
 4. 建立 IDT，初始化 PIC、PIT 和 PS/2 键盘控制器，打开需要的中断。
 5. 使用 E820 内存地图扩展恒等映射，初始化物理页、虚拟页和内核堆管理。
-6. 进入支持键盘及串口输入的命令行。
+6. 初始化任务调度器，注册 Shell 和 idle 任务，并设置用户态 GDT 和 TSS。
+7. 进入支持键盘及串口输入的命令行。
 
 无论从 ISO 还是已经安装的硬盘启动，XuraOS 都会依次经过这三个阶段。
 
 如果想弄清楚为什么保护模式需要 GDT、寻址方式如何变化、64 位模式为什么需要页表，可以继续阅读 [实模式、保护模式与 64 位模式](CPU_MODES.md)。
 
-内核打开中断后，CPU 可以响应键盘和定时器发来的通知，相关原理见 [中断与异常入门](INTERRUPTS.md)。内存布局及分配原理见 [内存管理入门](MEMORY.md)。
+内核打开中断后，CPU 可以响应键盘和定时器发来的通知，相关原理见 [中断与异常入门](INTERRUPTS.md)。内存布局及分配原理见 [内存管理入门](MEMORY.md)。任务切换过程见 [任务管理与调度入门](TASKS.md)。进入 Ring 3 的过程见 [用户态和系统调用入门](USER.md)。
 
 ## 第七节　从 ISO 安装之后，下一次怎么启动？
 
@@ -290,15 +293,19 @@ Installation complete. Detach the ISO and boot the IDE disk.
 
 安装程序会把之前保留在内存中的启动映像写入空白 IDE 硬盘，磁盘的第 0 扇区现在拥有 XuraOS 的第一阶段引导程序，后面的 LBA 1–64 也已经保存了第二阶段和内核。
 
+若硬盘已有 XuraOS，安装程序会要求输入 `REINSTALL`。重装时，内存中 `0x20000` 开始的映像只覆盖磁盘 LBA 0–64，备注所在的 LBA 65 会保留。
+
 这样系统就安装完成了！关闭虚拟机，移除 ISO（或者让硬盘在 BIOS 启动顺序中优先），再次开机。BIOS 会从硬盘的第一个扇区加载引导程序到 `0x7C00`，完成与第一次相同的内核启动过程。
 
 这时屏幕显示的启动方式变成了 `Installed disk session`。
 
 ```text
-XuraOS 0.4.0 | x86-64
+XuraOS 0.6.1 | x86-64
 Installed disk session
 Interrupts ready: PIT and PS/2 keyboard
 Memory ready: PMM, VMM and kernel heap
+Scheduler ready: round robin, 5 ticks
+User mode ready: Ring 3 and int 0x81
 Type 'help' for commands.
 
 xura>
@@ -311,7 +318,7 @@ xura>
 先按照 [README](../README.md#构建) 中的说明构建系统，然后在项目根目录打开终端，运行以下命令。
 
 ```sh
-qemu-system-x86_64 -machine pc -cpu qemu64 -m 32M -cdrom build/xuraos-0.4.0-x86_64.iso -boot d -monitor stdio
+qemu-system-x86_64 -machine pc -cpu qemu64 -m 32M -cdrom build/xuraos-0.6.1-x86_64.iso -boot d -monitor stdio
 ```
 
 QEMU 会打开一个运行 XuraOS 的虚拟机窗口，同时在原来的终端提供一个控制虚拟机的命令行，它叫做 QEMU Monitor。
@@ -338,7 +345,7 @@ xp /2bx 0x7dfe
 xp /8bx 0x7c00
 ```
 
-XuraOS 0.4.0 的测试输出为
+XuraOS 0.6.1 的测试输出为
 
 ```text
 0000000000007c00: 0xea 0x05 0x7c 0x00 0x00 0xfa 0x31 0xc0

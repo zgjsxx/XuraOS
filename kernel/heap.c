@@ -1,4 +1,5 @@
 #include "memory.h"
+#include "interrupts.h"
 
 #define HEAP_BASE 0x4000000000ull
 #define HEAP_LIMIT (64ull * 1024 * 1024)
@@ -60,7 +61,7 @@ static struct heap_block *grow_heap(u64 size, struct heap_block *tail) {
     return block;
 }
 
-void *kmalloc(u64 size) {
+static void *kmalloc_locked(u64 size) {
     if (!size || size > HEAP_LIMIT - sizeof(struct heap_block))
         return 0;
     size = (size + HEAP_ALIGN - 1) & ~(HEAP_ALIGN - 1);
@@ -96,7 +97,7 @@ static void merge_next(struct heap_block *block) {
     block->next = next->next;
 }
 
-int kfree(void *pointer) {
+static int kfree_locked(void *pointer) {
     if (!pointer)
         return 1;
     struct heap_block *previous = 0;
@@ -122,4 +123,18 @@ int kfree(void *pointer) {
         release_pages(HEAP_BASE, mapped);
     }
     return 1;
+}
+
+void *kmalloc(u64 size) {
+    u64 flags = irq_save();
+    void *pointer = kmalloc_locked(size);
+    irq_restore(flags);
+    return pointer;
+}
+
+int kfree(void *pointer) {
+    u64 flags = irq_save();
+    int result = kfree_locked(pointer);
+    irq_restore(flags);
+    return result;
 }

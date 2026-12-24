@@ -3,6 +3,7 @@
 #include "console.h"
 #include "interrupts.h"
 #include "memory.h"
+#include "tasks.h"
 
 #define KERNEL_SECTORS 64
 #define PAYLOAD_SECTORS (KERNEL_SECTORS + 1)
@@ -17,8 +18,8 @@
 static volatile u16 *const vga = (volatile u16 *)0xb8000;
 static unsigned row, column;
 static u32 boot_drive;
-static u8 serial_input[256];
-static u8 serial_head, serial_tail;
+static volatile u8 serial_input[256];
+static volatile u8 serial_head, serial_tail;
 static int serial_available;
 
 static void serial_init(void) {
@@ -38,9 +39,12 @@ static void serial_init(void) {
     outb(COM1 + 4, 0x0b);
 }
 
-static void serial_poll(void) {
+void console_poll_input(void) {
     if (!serial_available)
         return;
+    /* The shell and timer IRQ both drain the UART into the same ring.
+       Only one producer may update the head at a time. */
+    u64 flags = irq_save();
     while (inb(COM1 + 5) & 1) {
         u8 c = inb(COM1);
         u8 next = (u8)(serial_head + 1);
@@ -49,13 +53,14 @@ static void serial_poll(void) {
             serial_head = next;
         }
     }
+    irq_restore(flags);
 }
 
 static void serial_put(char c) {
     if (!serial_available)
         return;
     for (u32 i = 0; i < 100000; i++) {
-        serial_poll();
+        console_poll_input();
         if (inb(COM1 + 5) & 0x20) {
             outb(COM1, (u8)c);
             return;
@@ -152,6 +157,20 @@ static int starts_with(const char *text, const char *prefix) {
     return 1;
 }
 
+static char *shell_command(char *line) {
+    while (*line == ' ')
+        line++;
+    /* Preserve the literal text supplied to echo and note. */
+    if (!starts_with(line, "echo ") && !starts_with(line, "note ")) {
+        char *end = line;
+        while (*end)
+            end++;
+        while (end > line && end[-1] == ' ')
+            *--end = 0;
+    }
+    return line;
+}
+
 static int get_key(void) {
     static const char keys[128] = {
         [2]='1', [3]='2', [4]='3', [5]='4', [6]='5', [7]='6',
@@ -171,7 +190,7 @@ static int get_key(void) {
         [51]='<', [52]='>', [53]='?'
     };
     static u8 shifts, caps, extended, serial_cr;
-    serial_poll();
+    console_poll_input();
     if (serial_tail != serial_head) {
         u8 c = serial_input[serial_tail++];
         if (c == '\n' && serial_cr) {
@@ -238,10 +257,8 @@ static void read_line(char *buffer, unsigned capacity) {
             buffer[length++] = (char)c;
             putc((char)c);
         }
-        if (!c && !serial_available)
-            __asm__ volatile ("hlt");
-        else
-            __asm__ volatile ("pause");
+        if (!c)
+            task_sleep(1);
     }
 }
 
@@ -350,6 +367,78 @@ static int blank_sector(const u8 *data) {
     return 1;
 }
 
+static int write_verified(u32 lba, const u8 *source) {
+    u8 sector[512];
+    return ata_write(lba, source) && ata_read(lba, sector) &&
+           same_bytes(sector, source, sizeof(sector));
+}
+
+/* The marker alone is insufficient: also check both boot stages against
+   the current image or the published legacy layouts, before any writes. */
+static int known_loader(const u8 *disk, const u8 *payload) {
+    const unsigned size = 3 * 512;
+    if (same_bytes(disk, payload, size))
+        return 1;
+    u32 crc = 0xffffffffu;
+    for (unsigned i = 0; i < size; i++) {
+        crc ^= disk[i];
+        for (unsigned bit = 0; bit < 8; bit++)
+            crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
+    }
+    crc = ~crc;
+    return crc == 0xee12929au ||  /* 0.1.0, 32-bit */
+           crc == 0x0e2887adu ||  /* 0.2.0, 64-bit */
+           crc == 0x50fc90f1u;    /* 0.3.0 through 0.6.0 */
+}
+
+static void reinstall(const u8 *payload, u32 capacity) {
+    u8 *backup = kmalloc(PAYLOAD_SECTORS * 512);
+    if (!backup) {
+        print("Insufficient memory for reinstall.\n");
+        return;
+    }
+    for (u32 lba = 0; lba < PAYLOAD_SECTORS; lba++) {
+        if (!ata_read(lba, backup + lba * 512)) {
+            print("Cannot read target disk.\n");
+            goto done;
+        }
+    }
+    if (!known_loader(backup, payload)) {
+        print("Unrecognized XuraOS boot layout. Reinstallation refused.\n");
+        goto done;
+    }
+    print("XuraOS detected on primary IDE disk, ");
+    print_number(capacity / 2048);
+    print(" MiB.\n");
+    print("Replace sectors 0-64 with this ISO. Keep the note at sector 65.\n");
+    print("Type REINSTALL to continue: ");
+    char answer[16];
+    read_line(answer, sizeof(answer));
+    if (!equal(answer, "REINSTALL")) {
+        print("Reinstallation cancelled.\n");
+        goto done;
+    }
+    /* Write the boot sector last. Restore attempted sectors on I/O errors
+       while the original image is still available in RAM. */
+    for (u32 step = 1; step <= PAYLOAD_SECTORS; step++) {
+        u32 lba = step % PAYLOAD_SECTORS;
+        if (write_verified(lba, payload + lba * 512))
+            continue;
+        int restored = 1;
+        for (u32 previous = 1; previous <= step; previous++) {
+            u32 target = previous % PAYLOAD_SECTORS;
+            if (!write_verified(target, backup + target * 512))
+                restored = 0;
+        }
+        print(restored ? "Reinstallation failed. Original system restored.\n"
+                       : "Reinstallation failed. Disk recovery incomplete.\n");
+        goto done;
+    }
+    print("Reinstallation complete. Detach the ISO and boot the IDE disk.\n");
+done:
+    kfree(backup);
+}
+
 static void install(void) {
     const u8 *payload = (const u8 *)0x20000;
     u8 sector[512];
@@ -368,7 +457,7 @@ static void install(void) {
         return;
     }
     if (same_bytes(sector + MARKER_OFFSET, payload + MARKER_OFFSET, 8)) {
-        print("XuraOS is already installed on this disk.\n");
+        reinstall(payload, capacity);
         return;
     }
     if (!blank_sector(sector)) {
@@ -397,16 +486,14 @@ static void install(void) {
     }
     for (u32 lba = 1; lba < PAYLOAD_SECTORS; lba++) {
         const u8 *source = payload + lba * 512;
-        if (!ata_write(lba, source) || !ata_read(lba, sector) ||
-            !same_bytes(sector, source, 512)) {
+        if (!write_verified(lba, source)) {
             print("Kernel write or verification failed. Disk is not bootable.\n");
             return;
         }
     }
     for (unsigned i = 0; i < 512; i++)
         sector[i] = 0;
-    if (!ata_write(NOTE_SECTOR, sector) || !ata_write(0, payload) ||
-        !ata_read(0, sector) || !same_bytes(sector, payload, 512)) {
+    if (!ata_write(NOTE_SECTOR, sector) || !write_verified(0, payload)) {
         print("Boot installation failed.\n");
         return;
     }
@@ -445,13 +532,18 @@ static void help(void) {
     print("clear           Clear the console\n");
     print("echo <text>     Print text\n");
     print("disk            Detect primary IDE storage\n");
-    print("install         Install XuraOS to a blank IDE disk\n");
+    print("install         Install or reinstall XuraOS on the primary IDE disk\n");
     print("note [text]     Read or save a persistent note\n");
     print("irq             Show timer and keyboard interrupt counts\n");
     print("uptime          Show time since boot\n");
     print("mem             Show physical memory statistics\n");
     print("memmap          Show the BIOS E820 memory map\n");
     print("memtest         Test PMM, VMM and the kernel heap\n");
+    print("tasks           List kernel tasks and CPU ticks\n");
+    print("spawn           Start a background demo task\n");
+    print("tasktest        Test preemption, sleep and task cleanup\n");
+    print("run             Run the built-in Ring 3 program\n");
+    print("usertest        Test user isolation and system calls\n");
     print("break           Test a recoverable breakpoint exception\n");
     print("fault <kind>    Test a fatal exception (divide, ud, page)\n");
     print("reboot          Restart the PC\n");
@@ -459,12 +551,12 @@ static void help(void) {
 }
 
 void kernel_main(u32 drive) {
-    char line[256];
+    char input[256];
     boot_drive = drive;
     serial_init();
     clear();
     interrupts_init();
-    print("XuraOS 0.4.0 | x86-64\n");
+    print("XuraOS 0.6.1 | x86-64\n");
     print(drive < 0x80 ? "Live ISO session\n" : "Installed disk session\n");
     print(interrupts_keyboard_active() ? "Interrupts ready: PIT and PS/2 keyboard\n"
                                        : "Interrupts ready: PIT; keyboard polling fallback\n");
@@ -474,14 +566,18 @@ void kernel_main(u32 drive) {
             __asm__ volatile ("cli; hlt");
     }
     print("Memory ready: PMM, VMM and kernel heap\n");
+    tasks_init();
+    print("Scheduler ready: round robin, 5 ticks\n");
+    print("User mode ready: Ring 3 and int 0x81\n");
     print("Type 'help' for commands.\n\n");
     for (;;) {
         print("xura> ");
-        read_line(line, sizeof(line));
+        read_line(input, sizeof(input));
+        char *line = shell_command(input);
         if (equal(line, "help"))
             help();
         else if (equal(line, "version"))
-            print("XuraOS 0.4.0 (x86-64 long mode)\n");
+            print("XuraOS 0.6.1 (x86-64 long mode)\n");
         else if (equal(line, "clear"))
             clear();
         else if (starts_with(line, "echo ")) {
@@ -519,6 +615,16 @@ void kernel_main(u32 drive) {
             memory_print_map();
         } else if (equal(line, "memtest")) {
             memory_selftest();
+        } else if (equal(line, "tasks")) {
+            task_list();
+        } else if (equal(line, "spawn")) {
+            task_spawn_demo();
+        } else if (equal(line, "tasktest")) {
+            task_selftest();
+        } else if (equal(line, "run")) {
+            user_run();
+        } else if (equal(line, "usertest")) {
+            user_selftest();
         } else if (equal(line, "break")) {
             __asm__ volatile ("int3");
             print("Breakpoint returned.\n");

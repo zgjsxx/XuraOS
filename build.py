@@ -14,7 +14,7 @@ LONG_MODE_SIZE = 1024
 SECTOR = 512
 ISO_BLOCK = 2048
 FLOPPY_SIZE = 1440 * 1024
-VERSION = "0.4.0"
+VERSION = "0.6.1"
 
 
 def toolchain(directory):
@@ -144,13 +144,14 @@ def main():
     run(tools["objcopy"], "-O", "binary", "-j", ".text", "long_mode.o", "long_mode.bin")
     run(tools["as"], "--64", ROOT / "kernel/entry.s", "-o", "entry.o")
     run(tools["as"], "--64", ROOT / "kernel/interrupt_stubs.s", "-o", "interrupt_stubs.o")
+    run(tools["gcc"], "-m64", "-c", ROOT / "kernel/user_program.S", "-o", "user_program.o")
     compiler_options = [
         "-m64", "-march=x86-64", "-mabi=sysv", "-mno-red-zone",
         "-ffreestanding", "-fno-pie", "-fno-pic", "-fno-stack-protector",
         "-fno-leading-underscore", "-fno-asynchronous-unwind-tables", "-fno-unwind-tables",
-        "-fno-builtin", "-mno-sse", "-mno-mmx", "-Os", "-Wall", "-Wextra", "-Werror",
+        "-fno-builtin", "-mgeneral-regs-only", "-Os", "-Wall", "-Wextra", "-Werror",
     ]
-    modules = ("kernel", "interrupts", "memory", "heap", "memory_test")
+    modules = ("kernel", "interrupts", "memory", "heap", "memory_test", "tasks", "task_test", "user")
     for module in modules:
         run(tools["gcc"], *compiler_options, "-c", ROOT / f"kernel/{module}.c",
             "-o", f"{module}.o")
@@ -159,7 +160,7 @@ def main():
                           "-m", "elf_x86_64", "--build-id=none"]
     run(tools["ld"], *linker_options, "-T", ROOT / "kernel/link.ld",
         "-o", "kernel.linked", "entry.o", *(f"{module}.o" for module in modules),
-        "interrupt_stubs.o")
+        "interrupt_stubs.o", "user_program.o")
     run(tools["objcopy"], "-O", "binary", "kernel.linked", "kernel.bin")
 
     boot = (BUILD / "boot.bin").read_bytes()

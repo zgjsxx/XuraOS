@@ -1,6 +1,6 @@
 # 传统 BIOS 技术补充
 
-适用版本 v0.4.0（x86-64）
+适用版本 v0.6.1（x86-64）
 
 初次接触操作系统的读者可以先阅读 [传统 BIOS 入门](BIOS.md)，从开机、扇区和第一条引导指令开始理解系统启动。
 
@@ -50,7 +50,7 @@ MBR（Master Boot Record，主引导记录）是一种传统磁盘引导结构�
 
 图中使用的是扇区内的字节偏移。BIOS 将扇区装载到 `0x7C00` 后，签名的第一个字节位于 `0x7C00 + 510 = 0x7DFE`，第二个字节位于 `0x7DFF`。
 
-XuraOS 0.4.0 的安装程序采用固定扇区布局，通过 LBA 0 的引导程序直接读取后续扇区。它还在字节 440–447 写入标识 `XURAOS01`，用于识别已安装的磁盘。这种布局属于 XuraOS 自己的启动格式，当前没有标准 MBR 分区表。
+XuraOS 0.6.1 的安装程序采用固定扇区布局，通过 LBA 0 的引导程序直接读取后续扇区。它还在字节 440–447 写入标识 `XURAOS01`，用于识别已安装的磁盘。重装还会核对前 3 个扇区的引导布局，确认后只更新 LBA 0–64。这种布局属于 XuraOS 自己的启动格式，当前没有标准 MBR 分区表。
 
 ![XuraOS 安装后磁盘前 66 个扇区、内核与备注的实际字节偏移](images/bios-disk-layout.png)
 
@@ -179,7 +179,7 @@ ISO 中软盘映像的起点是逻辑块 23，对应 ISO 文件偏移 `23 × 204
 
 64 位入口位于 [kernel/entry.s](../kernel/entry.s)，它清零 BSS 区域、调整栈并调用 [kernel/kernel.c](../kernel/kernel.c) 中的 `kernel_main`。
 
-进入内核后，XuraOS 初始化 IDT 和 PIC，并直接访问 VGA、PIT、PS/2 键盘、COM1 串口及 IDE 控制器，以实现自身的设备驱动。然后根据 E820 初始化物理及虚拟内存管理和内核堆，最后进入交互式 Shell。
+进入内核后，XuraOS 初始化 IDT 和 PIC，并直接访问 VGA、PIT、PS/2 键盘、COM1 串口及 IDE 控制器，以实现自身的设备驱动。然后根据 E820 初始化物理及虚拟内存管理和内核堆，初始化任务调度器和用户态所需的 GDT、TSS，最后进入交互式 Shell。
 
 整个启动流程如下。
 
@@ -187,7 +187,7 @@ ISO 中软盘映像的起点是逻辑块 23，对应 ISO 文件偏移 `23 × 204
 
 ### 6.4 启动内存布局
 
-以下是 XuraOS 0.4.0 使用的主要物理地址。
+以下是 XuraOS 0.6.1 使用的主要物理地址。
 
 ![物理内存前 2 MiB 的实际地址比例和主要区域的精确偏移布局](images/bios-memory-layout.png)
 
@@ -213,7 +213,7 @@ ISO 中软盘映像的起点是逻辑块 23，对应 ISO 文件偏移 `23 × 204
 先根据 [构建说明](../README.md#构建) 生成 XuraOS ISO，再从项目根目录运行以下命令。
 
 ```sh
-qemu-system-x86_64 -machine pc -cpu qemu64 -m 32M -cdrom build/xuraos-0.4.0-x86_64.iso -boot d -monitor stdio
+qemu-system-x86_64 -machine pc -cpu qemu64 -m 32M -cdrom build/xuraos-0.6.1-x86_64.iso -boot d -monitor stdio
 ```
 
 QEMU 会打开虚拟机显示窗口，并在宿主机终端提供 QEMU Monitor。等待虚拟机进入 XuraOS 后，在 Monitor 中输入以下命令。
@@ -232,11 +232,11 @@ info registers
 | `CR4.PAE = 1` | 已启用物理地址扩展 |
 | `EFER.LMA = 1` | 长模式处于活动状态 |
 
-XuraOS 0.4.0 已通过 QEMU 的 ISO 启动和硬盘启动测试，并检查过上述 64 位运行状态。
+XuraOS 0.6.1 已通过 QEMU 的 ISO 启动和硬盘启动测试，并检查过上述 64 位运行状态。
 
 ## 8. 当前的兼容范围
 
-XuraOS 0.4.0 的启动方式为传统 BIOS，引导过程要求 x86-64 CPU。传统 BIOS 可以先启动 16 位引导代码，再由引导程序逐步切换到原生 64 位内核。
+XuraOS 0.6.1 的启动方式为传统 BIOS，引导过程要求 x86-64 CPU。传统 BIOS 可以先启动 16 位引导代码，再由引导程序逐步切换到原生 64 位内核。
 
 已验证环境为 QEMU PC 虚拟机，使用 El Torito ISO 或主 IDE 虚拟硬盘启动。物理计算机上的兼容性还取决于固件、启动设备及设备控制器，目前尚无真机测试结果。
 

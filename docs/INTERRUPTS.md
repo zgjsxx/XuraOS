@@ -1,6 +1,6 @@
 # CPU 中断与异常 — 按下一个键，系统是怎么知道的？
 
-适用 XuraOS 0.4.0。
+适用 XuraOS 0.6.1。
 
 在 [传统 BIOS 入门](BIOS.md) 和 [CPU 工作模式](CPU_MODES.md) 中，我们已经跟着引导程序从 16 位实模式走到了 64 位内核。
 
@@ -77,11 +77,13 @@ CPU 将向量 0–31 保留给异常。如果硬件中断也使用这些编号�
 
 PIT（Programmable Interval Timer，可编程间隔定时器）的输入时钟频率约为 1193182 Hz。XuraOS 将计数器的分频值设为 11932，于是每秒产生约 100 次 IRQ0。
 
-每次进入定时器中断处理程序时，只需要将时钟计数加一。
+每次进入定时器中断处理程序时，都会将时钟计数加一。从 0.5.0 起，XuraOS 还利用 IRQ0 收集串口输入、唤醒休眠任务并检查任务的时间片。
 
 ```c
-if (irq == 0)
+if (irq == 0) {
     timer_ticks++;
+    console_poll_input();
+}
 ```
 
 从而，系统启动后经过的时间就可以用时钟计数来计算。
@@ -112,11 +114,11 @@ XuraOS 的汇编入口再将向量号、错误码和 15 个通用寄存器整理
 
 ![中断进入 C 处理程序前，栈中各字段的实际字节偏移](images/irq-stack-frame.png)
 
-这个栈布局定义在 [kernel/interrupt_stubs.s](../kernel/interrupt_stubs.s) 和 [kernel/interrupts.c](../kernel/interrupts.c)。
+这个栈布局定义在 [kernel/interrupt_stubs.s](../kernel/interrupt_stubs.s) 和 [kernel/interrupts.h](../kernel/interrupts.h)。
 
 对于普通硬件中断或不会由 CPU 压入错误码的异常，中断汇编入口会补一个值为 0 的错误码字段，再把向量号压入栈。这样 C 函数 `interrupt_dispatch()` 就可以统一读取它们。
 
-保存所有寄存器之后，汇编将栈上的这份数据作为参数传给 C 函数。处理完成后，恢复寄存器，丢弃额外的向量与错误码字段，执行。
+保存所有寄存器之后，汇编将栈上的这份数据作为参数传给 C 函数。处理完成后，C 函数返回要恢复的中断现场地址。普通中断返回当前任务的现场，定时器调度时也可能返回另一任务的现场。汇编通过 `movq %rax, %rsp` 切换到返回的栈，恢复寄存器，丢弃额外的向量与错误码字段，执行。
 
 ```asm
 addq $16, %rsp
@@ -143,7 +145,7 @@ XuraOS 目前为前 32 个异常向量安装了处理程序。下面用四种典
 xura> break
 
 Exception #3: Breakpoint
-RIP=0x0000000000011167  error=0x0000000000000000
+RIP=0x0000000000011525  error=0x0000000000000000
 Returning from breakpoint.
 Breakpoint returned.
 xura>
@@ -153,7 +155,7 @@ RIP 是 CPU 保存的指令地址，对于断点这样的陷阱，通常指向�
 
 ### 无法恢复的异常
 
-当前 XuraOS 还没有用户进程管理或缺页恢复机制，因此对于除零、非法指令、缺页等错误，系统将打印诊断信息并停机。
+下面的 `fault` 命令在内核态执行，触发除零、非法指令或缺页时，系统会打印诊断信息并停机。对于用户程序触发的这些异常，内核会结束出错的进程并继续调度其他任务。
 
 可以使用以下命令分别演示。
 
@@ -171,7 +173,7 @@ RIP 是 CPU 保存的指令地址，对于断点这样的陷阱，通常指向�
 xura> fault page
 
 Exception #14: Page Fault
-RIP=0x0000000000011266  error=0x0000000000000002
+RIP=0x000000000001157f  error=0x0000000000000002
 CR2=0x0000001000000000
 System halted. Reset the machine to restart.
 ```
@@ -188,13 +190,14 @@ CR2 保存产生缺页异常的线性地址，正好就是我们故意访问的 
 4. 初始化 PIT 和 PS/2 键盘控制器。
 5. 启用需要的 IRQ0 和 IRQ1，然后使用 `sti` 打开 CPU 的可屏蔽中断。
 6. 初始化内存管理。
-7. 进入交互式命令行。
+7. 初始化任务调度器和用户态所需的 GDT、TSS。
+8. 进入交互式命令行。
 
 这样，在 CPU 开始接收中断之前，相应的处理程序都已经准备好了。
 
 ## 第七节　在虚拟机中体验
 
-构建 XuraOS 0.4.0 后，可以从新 ISO 启动，在命令行输入。
+构建 XuraOS 0.6.1 后，可以从新 ISO 启动，在命令行输入。
 
 ```text
 irq
@@ -212,9 +215,9 @@ python tests/interrupts.py
 
 ## 继续学习
 
-当前 XuraOS 的中断处理位于内核态，仍使用单核和当前内核栈。键盘在未能配置 IRQ1 时有轮询回退，串口和 IDE 磁盘暂时继续使用轮询。
+当前 XuraOS 的中断处理位于内核态，使用单核和当前任务的内核栈。键盘在未能配置 IRQ1 时有轮询回退，串口和 IDE 磁盘暂时继续使用轮询。
 
-中断已经为未来的内存异常处理和多任务调度提供了基础。XuraOS 已经实现基本内存管理，可继续阅读 [内存管理入门](MEMORY.md)。下一阶段可以利用定时器中断切换不同任务。
+中断已经为未来的内存异常处理和多任务调度提供了基础。XuraOS 已经实现基本内存管理，可继续阅读 [内存管理入门](MEMORY.md)。当前版本已利用定时器实现任务调度，具体过程见 [任务管理与调度入门](TASKS.md)。用户程序通过 `int 0x81` 进入内核，详见 [用户态和系统调用入门](USER.md)。
 
 进一步阅读 [Intel 架构手册中的中断及异常处理章节](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)、[8259 PIC](https://wiki.osdev.org/8259_PIC) 和 [PIT](https://wiki.osdev.org/PIT)。
 

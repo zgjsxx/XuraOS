@@ -61,7 +61,7 @@ def check_interrupts(qemu, disk, iso):
         result = vm.expect("xura> ")
         assert int(re.search(r"Uptime: (\d+) seconds", result).group(1)) >= 1
         vm.command("break", "Breakpoint returned.")
-        vm.command("version", "XuraOS 0.4.0 (x86-64 long mode)")
+        vm.command("version", "XuraOS 0.6.1 (x86-64 long mode)")
 
 
 def check_fault(qemu, disk, iso, command, expected, error=0, address=None):
@@ -81,7 +81,7 @@ def check_fault(qemu, disk, iso, command, expected, error=0, address=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
-    parser.add_argument("--iso", type=Path, default=ROOT / "build/xuraos-0.4.0-x86_64.iso")
+    parser.add_argument("--iso", type=Path, default=ROOT / "build/xuraos-0.6.1-x86_64.iso")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="xuraos-irq-test-") as temp:
         disk = Path(temp) / "disk.img"

@@ -1,6 +1,6 @@
 # 从零理解内存管理
 
-适用 XuraOS 0.4.0。建议先阅读 [CPU 的三种模式](CPU_MODES.md) 和 [中断与异常](INTERRUPTS.md)。
+适用 XuraOS 0.6.1。建议先阅读 [CPU 的三种模式](CPU_MODES.md) 和 [中断与异常](INTERRUPTS.md)。
 
 ## 第一节　操作系统怎么知道有多少内存？
 
@@ -109,7 +109,7 @@ if (buffer) {
 
 ## 第六节　自己动手体验
 
-从 0.4.0 ISO 启动，或者从安装完成的新版本硬盘启动。输入下面三个命令。
+从 0.6.1 ISO 启动，或者从安装完成的新版本硬盘启动。输入下面三个命令。
 
 ```text
 memmap
@@ -141,7 +141,7 @@ Memory self-test passed.
 
 当虚拟机没有 4 GiB 以上的可用 RAM 时，第四项会显示 `SKIP`。连续多次执行 `memtest` 后，`mem` 的空闲页数量应该与测试前一致。
 
-项目提供自动化验证，覆盖 32 MiB、128 MiB、256 MiB、2 GiB、4 GiB 和 6 GiB 的 QEMU 虚拟机。2 GiB VMware 虚拟机也通过 ISO 和安装后硬盘启动的内存自检。
+项目提供自动化验证，覆盖 32 MiB、128 MiB、256 MiB、2 GiB、4 GiB 和 6 GiB 的 QEMU 虚拟机。v0.4.0 的 2 GiB VMware 虚拟机也通过 ISO 和安装后硬盘启动的内存自检。
 
 ```sh
 python tests/memory.py --ram 32 128 256 2048 4096 6144
@@ -156,6 +156,6 @@ python tests/memory.py --ram 32 128 256 2048 4096 6144
 3. VMM 按需建立新的虚拟页映射。
 4. 内核堆通过 `kmalloc()` 和 `kfree()` 管理任意大小的内存块。
 
-下一阶段就可以用这些内存为不同的任务建立独立的栈，再利用此前的定时器中断实现任务切换。
+从 0.5.0 起，XuraOS 已利用这些内存为不同任务建立独立内核栈，并在单核的内存分配关键操作中保护共享数据。继续阅读 [任务管理与调度入门](TASKS.md)。0.6.1 为用户进程建立独立页表，详见 [用户态和系统调用入门](USER.md)。
 
 配图可以通过 [render_memory.py](diagrams/render_memory.py) 重新生成。

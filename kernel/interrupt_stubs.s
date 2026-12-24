@@ -40,12 +40,11 @@ interrupt_common:
     pushq %r15
 
     # SysV AMD64: pass the saved frame in RDI, align the stack for C.
-    # R12 is callee-saved and the interrupted value is already on the stack.
+    # The dispatcher returns the frame to restore (possibly another task).
     movq %rsp, %rdi
-    movq %rsp, %r12
     andq $-16, %rsp
     call interrupt_dispatch
-    movq %r12, %rsp
+    movq %rax, %rsp
 
     popq %r15
     popq %r14
