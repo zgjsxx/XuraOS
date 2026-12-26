@@ -3,6 +3,7 @@
 
 #include "types.h"
 #include "user_abi.h"
+#include "elf.h"
 
 #define PAGE_SIZE 4096ull
 #define PHYSICAL_MEMORY_LIMIT (64ull * 1024 * 1024 * 1024)
@@ -28,11 +29,13 @@ int vmm_translate(u64 virtual_address, u64 *physical_address);
 
 void user_space_init(void);
 int user_nx_enabled(void);
-u64 user_space_create(const u8 *image, u64 size);
+u64 user_space_create(const struct executable *image);
 void user_space_destroy(u64 root);
 u64 user_alloc_page(u64 root);
 int user_free_page(u64 root, u64 address);
 int user_copy_from(u64 root, u8 *buffer, u64 address, u64 size);
+int user_writable(u64 root, u64 address, u64 size);
+int user_copy_to(u64 root, u64 address, const u8 *buffer, u64 size);
 void activate_address_space(u64 root);
 
 void *kmalloc(u64 size);

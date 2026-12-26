@@ -82,7 +82,7 @@ def check_memory(qemu, disk, iso, ram):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
-    parser.add_argument("--iso", type=Path, default=ROOT / "build/xuraos-0.6.1-x86_64.iso")
+    parser.add_argument("--iso", type=Path, default=ROOT / "build/xuraos-0.10.0-x86_64.iso")
     parser.add_argument("--ram", type=int, nargs="+", default=[32, 128, 256],
                         help="RAM sizes in MiB (default: 32 128 256)")
     args = parser.parse_args()

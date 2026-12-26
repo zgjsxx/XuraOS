@@ -1,6 +1,6 @@
 # 按下开机键之后，XuraOS 是怎么跑起来的？
 
-从零认识传统 BIOS，适用于 XuraOS 0.6.1。
+从零认识传统 BIOS，适用于 XuraOS 0.8.0。
 
 假设你第一次体验 XuraOS，虚拟机里有一块空白硬盘，另挂载了一个 XuraOS 安装 ISO（可以把 ISO 文件理解为一张虚拟的安装光盘）。
 
@@ -189,7 +189,7 @@ movw %ax, %ds
 
 这里又出现了一个问题。这时候 XuraOS 的内核还没有开始运行，引导程序要怎样读出后面的扇区？
 
-BIOS 已经提供了一些现成的服务。其中 `INT 13h` 可以帮助引导程序读取磁盘。XuraOS 会使用这个服务依次读取 LBA 1–64。
+BIOS 已经提供了一些现成的服务。其中 `INT 13h` 可以帮助引导程序读取磁盘。XuraOS 会使用这个服务依次读取 LBA 1–64 和 LBA 128–190。
 
 可以把它理解为引导程序向 BIOS 提出请求，希望它把指定编号的扇区读取到指定的内存地址。
 
@@ -200,8 +200,8 @@ BIOS 已经提供了一些现成的服务。其中 `INT 13h` 可以帮助引导�
 具体发生了什么？
 
 1. 第一扇区早就被 BIOS 放在 `0x7C00`，引导程序先把其中的 512 字节复制到 `0x20000`。
-2. 继续读取 LBA 1–64，将它们接在这个副本后面，获得一整份连续的启动映像。
-3. 再将这 64 个扇区复制到 `0x10000`，准备执行第二阶段和内核。
+2. 先读 LBA 1–64，跳过备注和旧数据，再读 LBA 128–190。两段内容在内存中首尾相接，第二段从 `0x28200` 开始。
+3. 再将这 127 个扇区复制到 `0x10000`，准备执行第二阶段和内核。
 
 为什么内存里还要多保留一份副本？因为 XuraOS 自带安装程序。当从 ISO 启动时，安装程序需要这份原始启动映像，才能把它完整地写入新硬盘。
 
@@ -234,7 +234,7 @@ XuraOS 明明是一个 64 位操作系统，可它的第一条指令却在 16 �
 CPU 最终从 `0x10400` 处执行 64 位内核入口，继而运行 [kernel/kernel.c](../kernel/kernel.c) 里的 `kernel_main` 函数。它初始化控制台、中断描述符表、定时器、键盘、内存管理和任务调度器，再显示熟悉的命令行提示符。
 
 ```text
-XuraOS 0.6.1 | x86-64
+XuraOS 0.8.0 | x86-64
 Interrupts ready: PIT and PS/2 keyboard
 Memory ready: PMM, VMM and kernel heap
 Scheduler ready: round robin, 5 ticks
@@ -252,7 +252,7 @@ xura>
 
 1. BIOS 将第一阶段的 512 字节加载到 `0x7C00` 并开始执行。
 2. 统一段地址表示方式，初始化段寄存器、栈，保存启动设备编号。
-3. 将第一阶段复制到 `0x20000`，读取 LBA 1–64 到其后，保留安装需要的系统映像。
+3. 将第一阶段复制到 `0x20000`，读取 LBA 1–64 和 128–190 到其后，保留安装需要的系统映像。
 4. 将第二阶段与内核从副本复制到 `0x10000`，内核入口位于 `0x10400`。
 5. 在实模式调用位于 `0x10200` 的辅助程序，通过 BIOS E820 将物理内存地图保存到 `0x5000`。
 6. 加载 GDT，设置 `CR0.PE` 并远跳转到 32 位代码段。
@@ -291,21 +291,22 @@ Type YES to continue: YES
 Installation complete. Detach the ISO and boot the IDE disk.
 ```
 
-安装程序会把之前保留在内存中的启动映像写入空白 IDE 硬盘，磁盘的第 0 扇区现在拥有 XuraOS 的第一阶段引导程序，后面的 LBA 1–64 也已经保存了第二阶段和内核。
+安装程序会把之前保留在内存中的启动映像写入空白 IDE 硬盘，磁盘的第 0 扇区现在拥有 XuraOS 的第一阶段引导程序，LBA 1–64 与 128–190 保存第二阶段和内核。
 
-若硬盘已有 XuraOS，安装程序会要求输入 `REINSTALL`。重装时，内存中 `0x20000` 开始的映像只覆盖磁盘 LBA 0–64，备注所在的 LBA 65 会保留。
+若硬盘已有 XuraOS，安装程序会要求输入 `REINSTALL`。重装时，内存中 `0x20000` 开始的映像覆盖磁盘 LBA 0–64 和 128–190，备注所在的 LBA 65 和文件系统会保留。
 
 这样系统就安装完成了！关闭虚拟机，移除 ISO（或者让硬盘在 BIOS 启动顺序中优先），再次开机。BIOS 会从硬盘的第一个扇区加载引导程序到 `0x7C00`，完成与第一次相同的内核启动过程。
 
 这时屏幕显示的启动方式变成了 `Installed disk session`。
 
 ```text
-XuraOS 0.6.1 | x86-64
+XuraOS 0.8.0 | x86-64
 Installed disk session
 Interrupts ready: PIT and PS/2 keyboard
 Memory ready: PMM, VMM and kernel heap
 Scheduler ready: round robin, 5 ticks
 User mode ready: Ring 3 and int 0x81
+XuraFS ready. Type 'ls' to list files.
 Type 'help' for commands.
 
 xura>
@@ -318,7 +319,7 @@ xura>
 先按照 [README](../README.md#构建) 中的说明构建系统，然后在项目根目录打开终端，运行以下命令。
 
 ```sh
-qemu-system-x86_64 -machine pc -cpu qemu64 -m 32M -cdrom build/xuraos-0.6.1-x86_64.iso -boot d -monitor stdio
+qemu-system-x86_64 -machine pc -cpu qemu64 -m 32M -cdrom build/xuraos-0.8.0-x86_64.iso -boot d -monitor stdio
 ```
 
 QEMU 会打开一个运行 XuraOS 的虚拟机窗口，同时在原来的终端提供一个控制虚拟机的命令行，它叫做 QEMU Monitor。
@@ -345,7 +346,7 @@ xp /2bx 0x7dfe
 xp /8bx 0x7c00
 ```
 
-XuraOS 0.6.1 的测试输出为
+XuraOS 0.8.0 的测试输出为
 
 ```text
 0000000000007c00: 0xea 0x05 0x7c 0x00 0x00 0xfa 0x31 0xc0

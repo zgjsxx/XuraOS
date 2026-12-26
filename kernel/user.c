@@ -2,6 +2,8 @@
 #include "tasks.h"
 #include "memory.h"
 #include "console.h"
+#include "fs.h"
+#include "disk.h"
 
 struct tss {
     u32 reserved;
@@ -44,16 +46,23 @@ void user_set_kernel_stack(u64 top) {
 extern const u8 user_image[], user_image_end[];
 
 int user_load(struct user_process *process, struct interrupt_frame *frame, u64 mode, u64 argument) {
-    *process = (struct user_process){.fault = ~0u};
-    process->root = user_space_create(user_image, (u64)user_image_end - (u64)user_image);
+    *process = (struct user_process){.result.fault = WAIT_NO_FAULT};
+    const struct executable probe = {
+        .code = user_image, .code_size = (u64)user_image_end - (u64)user_image,
+        .entry = USER_BASE
+    };
+    const struct executable *image = mode == USER_ELF ? (const struct executable *)argument : &probe;
+    process->root = user_space_create(image);
     if (!process->root)
         return 0;
     frame->cs = USER_CS;
     frame->ss = USER_SS;
-    frame->rip = USER_BASE;
-    frame->rsp = USER_STACK_TOP;
+    frame->rip = image->entry;
+    /* Leave an initial word inside the mapped stack. Some compiler-generated
+       epilogues inspect the current top before their first call. */
+    frame->rsp = USER_STACK_TOP - 8;
     frame->rdi = mode;
-    frame->rsi = argument;
+    frame->rsi = mode == USER_ELF ? 0 : argument;
     return 1;
 }
 
@@ -70,27 +79,57 @@ u64 user_write(u64 root, u64 address, u64 size) {
     return size;
 }
 
-static void wait_for(u64 id) {
-    while (task_alive(id))
-        task_sleep(1);
+static u64 load_program(const char *path, int report) {
+    static u8 file[FS_FILE_SIZE];
+    if (!disk_try_lock())
+        return 0;
+    int size = fs_read(path, file, report);
+    struct executable image;
+    u64 id = 0;
+    if (size >= 0) {
+        if (elf_parse(file, (u64)size, &image)) {
+            id = task_create_user(USER_ELF, (u64)&image);
+            if (!id && report)
+                print("Unable to create user process.\n");
+        } else if (report)
+            print("Invalid or unsupported ELF64 executable.\n");
+    }
+    disk_unlock();
+    return id;
 }
 
-void user_run(void) {
-    struct user_process process;
-    u64 id = task_create_user(&process, USER_HELLO, 0);
-    if (!id) {
-        print("Unable to create user process.\n");
-        return;
+u64 user_spawn(u64 root, u64 address, u64 size) {
+    char path[SPAWN_PATH_MAX + 1];
+    if (!size || size > SPAWN_PATH_MAX || !user_copy_from(root, (u8 *)path, address, size))
+        return (u64)-1;
+    for (u64 i = 0; i < size; i++) {
+        if (!path[i])
+            return (u64)-1;
     }
-    wait_for(id);
+    path[size] = 0;
+    u64 id = load_program(path, 0);
+    return id ? id : (u64)-1;
+}
+
+void user_run(const char *path) {
+    struct user_process process;
+    u64 id = load_program(path, 1);
+    if (!id || !task_wait_user(id, &process))
+        return;
     print("User PID ");
     print_number(id);
-    if (process.fault != ~0u) {
+    if (process.result.fault != WAIT_NO_FAULT) {
         print(" terminated by exception #");
-        print_number(process.fault);
+        print_number(process.result.fault);
+        if (process.result.fault == 14) {
+            print(" CR2=");
+            print_hex(process.result.address);
+            print(" error=");
+            print_hex(process.result.error);
+        }
     } else {
         print(" exited with status ");
-        print_number(process.status);
+        print_number(process.result.status);
     }
     print(".\n");
 }
@@ -98,25 +137,24 @@ void user_run(void) {
 static int test_isolation(void) {
     struct user_process first, second;
     u64 flags = irq_save();
-    u64 a = task_create_user(&first, USER_ISOLATION, 0);
-    u64 b = task_create_user(&second, USER_ISOLATION, 0);
+    u64 a = task_create_user(USER_ISOLATION, 0);
+    u64 b = task_create_user(USER_ISOLATION, 0);
     irq_restore(flags);
-    wait_for(a);
-    wait_for(b);
-    return a && b && first.root != second.root &&
-           first.fault == ~0u && second.fault == ~0u &&
+    int first_ok = task_wait_user(a, &first);
+    int second_ok = task_wait_user(b, &second);
+    return first_ok && second_ok &&
+           first.result.fault == WAIT_NO_FAULT && second.result.fault == WAIT_NO_FAULT &&
            first.preemptions && second.preemptions &&
-           first.status == a && second.status == b;
+           first.result.status == a && second.result.status == b;
 }
 
 static int test_fault(u64 mode, unsigned vector, u64 address, u64 error) {
     struct user_process process;
-    u64 id = task_create_user(&process, mode, address);
-    if (!id)
+    u64 id = task_create_user(mode, address);
+    if (!task_wait_user(id, &process))
         return 0;
-    wait_for(id);
-    return process.fault == vector && (vector != 14 ||
-           (process.address == address && process.error == error));
+    return process.result.fault == vector && (vector != 14 ||
+           (process.result.address == address && process.result.error == error));
 }
 
 void user_selftest(void) {
@@ -127,13 +165,12 @@ void user_selftest(void) {
     u32 before = pmm_free_pages();
     int isolation = test_isolation();
     struct user_process calls;
-    u64 id = task_create_user(&calls, USER_POINTERS, 0);
-    wait_for(id);
-    int pointers = id && calls.fault == ~0u && calls.status == 0;
+    u64 id = task_create_user(USER_POINTERS, 0);
+    int pointers = task_wait_user(id, &calls) && calls.result.fault == WAIT_NO_FAULT && !calls.result.status;
     struct user_process allocation;
-    id = task_create_user(&allocation, USER_PAGES, 0);
-    wait_for(id);
-    int pages = id && allocation.fault == ~0u && allocation.status == 0;
+    id = task_create_user(USER_PAGES, 0);
+    int pages = task_wait_user(id, &allocation) && allocation.result.fault == WAIT_NO_FAULT &&
+                !allocation.result.status;
     int kernel = test_fault(USER_READ_PROBE, 14, 0x10400, 5);
     int protection = test_fault(USER_WRITE_PROBE, 14, USER_BASE, 7) &&
                      test_fault(USER_WRITE_PROBE, 14, USER_BASE + 2 * PAGE_SIZE, 6);
@@ -153,4 +190,53 @@ void user_selftest(void) {
     print(cleanup ? "Process cleanup: PASS\n" : "Process cleanup: FAIL\n");
     print(isolation && pointers && pages && kernel && protection && nx && privileged && cleanup
           ? "User self-test passed.\n" : "User self-test failed.\n");
+}
+
+static int test_process_capacity(void) {
+    u64 ids[TASK_MAX_BACKGROUND];
+    unsigned count = 0;
+    u64 flags = irq_save();
+    for (; count < TASK_MAX_BACKGROUND; count++) {
+        ids[count] = task_create_user(USER_READ_PROBE, 0x10400);
+        if (!ids[count])
+            break;
+    }
+    u64 extra = task_create_user(USER_READ_PROBE, 0x10400);
+    irq_restore(flags);
+    int passed = count == TASK_MAX_BACKGROUND && !extra;
+    struct user_process child;
+    for (unsigned i = 0; i < count; i++) {
+        if (!task_wait_user(ids[i], &child) || child.result.fault != 14 ||
+            child.result.address != 0x10400 || child.result.error != 5)
+            passed = 0;
+    }
+    if (extra)
+        task_wait_user(extra, &child);
+    return passed;
+}
+
+void process_selftest(void) {
+    if (task_count() != 1) {
+        print("Wait for background tasks to exit before proctest.\n");
+        return;
+    }
+    u32 before = pmm_free_pages();
+    struct user_process result;
+    u64 id = task_create_user(USER_PROCESS_PROBE, 0);
+    int wait = task_wait_user(id, &result) && result.result.fault == WAIT_NO_FAULT &&
+               !result.result.status;
+    id = task_create_user(USER_PROCESS_PROBE, 1);
+    int orphan = task_wait_user(id, &result) && result.result.fault == WAIT_NO_FAULT &&
+                 !result.result.status;
+    /* Give the orphan a chance to run, even if its parent exited first. */
+    task_sleep(2);
+    orphan = orphan && task_count() == 1 && pmm_free_pages() == before;
+    int capacity = test_process_capacity();
+    int cleanup = task_count() == 1 && pmm_free_pages() == before;
+    print(wait ? "Spawn, wait and pointer checks: PASS\n" : "Spawn, wait and pointer checks: FAIL\n");
+    print(orphan ? "Orphan cleanup: PASS\n" : "Orphan cleanup: FAIL\n");
+    print(capacity ? "Process capacity and fault status: PASS\n" : "Process capacity and fault status: FAIL\n");
+    print(cleanup ? "Process resource reclamation: PASS\n" : "Process resource reclamation: FAIL\n");
+    print(wait && orphan && capacity && cleanup ? "Process self-test passed.\n"
+                                                : "Process self-test failed.\n");
 }

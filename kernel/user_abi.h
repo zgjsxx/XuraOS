@@ -15,8 +15,12 @@
 #define SYS_ALLOC_PAGE 6
 #define SYS_FREE_PAGE 7
 #define SYS_TICKS 8
+#define SYS_SPAWN 9
+#define SYS_WAIT 10
+#define WAIT_NO_FAULT 0xffffffffffffffff
+#define SPAWN_PATH_MAX 255
 
-#define USER_HELLO 0
+#define USER_ELF 0
 #define USER_ISOLATION 1
 #define USER_POINTERS 2
 #define USER_READ_PROBE 3
@@ -25,5 +29,6 @@
 #define USER_KERNEL_GATE 6
 #define USER_PAGES 7
 #define USER_EXECUTE_PROBE 8
+#define USER_PROCESS_PROBE 9
 
 #endif

@@ -1,6 +1,6 @@
 # CPU 中断与异常 — 按下一个键，系统是怎么知道的？
 
-适用 XuraOS 0.6.1。
+适用 XuraOS 0.8.0。
 
 在 [传统 BIOS 入门](BIOS.md) 和 [CPU 工作模式](CPU_MODES.md) 中，我们已经跟着引导程序从 16 位实模式走到了 64 位内核。
 
@@ -145,7 +145,7 @@ XuraOS 目前为前 32 个异常向量安装了处理程序。下面用四种典
 xura> break
 
 Exception #3: Breakpoint
-RIP=0x0000000000011525  error=0x0000000000000000
+RIP=0x00000000000114f0  error=0x0000000000000000
 Returning from breakpoint.
 Breakpoint returned.
 xura>
@@ -173,7 +173,7 @@ RIP 是 CPU 保存的指令地址，对于断点这样的陷阱，通常指向�
 xura> fault page
 
 Exception #14: Page Fault
-RIP=0x000000000001157f  error=0x0000000000000002
+RIP=0x000000000001154a  error=0x0000000000000002
 CR2=0x0000001000000000
 System halted. Reset the machine to restart.
 ```
@@ -197,7 +197,7 @@ CR2 保存产生缺页异常的线性地址，正好就是我们故意访问的 
 
 ## 第七节　在虚拟机中体验
 
-构建 XuraOS 0.6.1 后，可以从新 ISO 启动，在命令行输入。
+构建 XuraOS 0.8.0 后，可以从新 ISO 启动，在命令行输入。
 
 ```text
 irq

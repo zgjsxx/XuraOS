@@ -1,6 +1,6 @@
 # 为什么 XuraOS 要经过实模式、保护模式和 64 位模式？
 
-从零理解 x86 CPU 的三种工作模式，适用 XuraOS 0.6.1。
+从零理解 x86 CPU 的三种工作模式，适用 XuraOS 0.8.0。
 
 上一篇 [传统 BIOS 入门](BIOS.md) 讲到，CPU 从 `0x7C00` 开始执行第一阶段引导程序，然后执行第二阶段和内核。
 
@@ -248,7 +248,7 @@ XuraOS 在初始页目录的第 0 项使用 2 MiB 大页，从而直接映射物
 先按 [构建说明](../README.md#构建) 生成 XuraOS 镜像，然后执行。
 
 ```sh
-qemu-system-x86_64 -machine pc -cpu qemu64 -m 32M -cdrom build/xuraos-0.6.1-x86_64.iso -boot d -monitor stdio
+qemu-system-x86_64 -machine pc -cpu qemu64 -m 32M -cdrom build/xuraos-0.8.0-x86_64.iso -boot d -monitor stdio
 ```
 
 待 XuraOS 出现命令提示符，在宿主机终端的 QEMU Monitor 中输入 `info registers`，可以找到类似以下寄存器状态。

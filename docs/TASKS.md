@@ -1,6 +1,6 @@
 # 从零理解任务管理和调度
 
-适用 XuraOS 0.6.1。建议先了解 [中断与异常](INTERRUPTS.md) 和 [内存管理](MEMORY.md)。
+适用 XuraOS 0.9.0。建议先了解 [中断与异常](INTERRUPTS.md) 和 [内存管理](MEMORY.md)。
 
 ## 第一节　一个 CPU 为什么能同时运行多个程序？
 
@@ -106,7 +106,7 @@ XuraOS 在单核环境中通过临界区解决这个问题。进入 PMM、VMM、
 
 ## 第七节　自己运行一次多任务
 
-启动 XuraOS 0.6.1，输入下面的命令。
+启动 XuraOS 0.9.0，输入下面的命令。
 
 ```text
 spawn
@@ -140,6 +140,9 @@ python tests/tasks.py
 
 XuraOS 已经能够在一个 CPU 核心上调度多个内核任务，使用同一套内核页表，每个动态任务拥有独立的内核栈。内核任务运行在 Ring 0。
 
-0.6.1 的调度器还会为用户进程切换 CR3 和 TSS.RSP0。用户进程在 Ring 3 运行，拥有独立用户栈和页表。继续阅读 [用户态和系统调用入门](USER.md)。
+0.9.0 的调度器还会为用户进程切换 CR3 和 TSS.RSP0。用户进程在 Ring 3 运行，拥有独立用户栈和页表。继续阅读 [用户态和系统调用入门](USER.md)。
 
 配图可以通过 [render_tasks.py](diagrams/render_tasks.py) 重新生成。
+
+
+进程的父子关系、阻塞等待和退出回收见 [进程管理入门](PROCESSES.md)。

@@ -4,7 +4,8 @@
 
 # The BIOS loads this sector at physical address 0x7c00.
 .set BASE, 0x7c00
-.set KERNEL_SECTORS, 64
+.set KERNEL_SECTORS, 127
+.set EXTENSION_LBA, 128
 _start:
     ljmp $0, $(start - _start + BASE)
 start:
@@ -68,7 +69,12 @@ read_result:
     jc disk_error
     addw $0x20, (destination - _start + BASE)
     incw (sector - _start + BASE)
-    cmpw $KERNEL_SECTORS, (sector - _start + BASE)
+    # Keep the old note and data sectors 65..127 out of the boot image.
+    cmpw $65, (sector - _start + BASE)
+    jne check_end
+    movw $EXTENSION_LBA, (sector - _start + BASE)
+check_end:
+    cmpw $(EXTENSION_LBA + KERNEL_SECTORS - 65), (sector - _start + BASE)
     jbe read_sector
 
     # Copy the second-stage loader and kernel to their execution addresses.

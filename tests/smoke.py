@@ -98,9 +98,10 @@ def check_reinstallation(qemu, disk, iso):
         vm.command("REINSTALL", "Reinstallation complete.")
         vm.command("mem", "Allocated pages: 0")
     after = disk.read_bytes()
-    assert after[65 * 512:] == before[65 * 512:], "Reinstall overwrote user data"
+    assert after[65 * 512:128 * 512] == before[65 * 512:128 * 512]
+    assert after[191 * 512:] == before[191 * 512:], "Reinstall overwrote user data"
     with VirtualMachine(qemu, disk) as vm:
-        vm.expect("XuraOS 0.6.1 | x86-64")
+        vm.expect("XuraOS 0.10.0 | x86-64")
         vm.expect("Installed disk session")
         vm.expect("xura> ")
         vm.command("note", "XuraOS persistent storage")
@@ -111,7 +112,7 @@ def check_reinstallation(qemu, disk, iso):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
-    parser.add_argument("--iso", type=Path, default=ROOT / "build/xuraos-0.6.1-x86_64.iso")
+    parser.add_argument("--iso", type=Path, default=ROOT / "build/xuraos-0.10.0-x86_64.iso")
     parser.add_argument("--legacy-iso", type=Path, help="Also upgrade an earlier XuraOS ISO")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="xuraos-test-") as temp:
@@ -119,14 +120,14 @@ def main():
         with disk.open("wb") as file:
             file.truncate(16 * 1024 * 1024)
         with VirtualMachine(args.qemu, disk, args.iso.resolve()) as vm:
-            vm.expect("XuraOS 0.6.1 | x86-64")
+            vm.expect("XuraOS 0.10.0 | x86-64")
             vm.expect("Live ISO session")
             vm.expect("Interrupts ready: PIT and PS/2 keyboard")
             vm.expect("Memory ready: PMM, VMM and kernel heap")
             vm.expect("Scheduler ready: round robin, 5 ticks")
             vm.expect("User mode ready: Ring 3 and int 0x81")
             vm.expect("xura> ")
-            vm.command("version", "XuraOS 0.6.1 (x86-64 long mode)")
+            vm.command("version", "XuraOS 0.10.0 (x86-64 long mode)")
             vm.command("break", "Breakpoint returned.")
             vm.command("help", "Install or reinstall XuraOS on the primary IDE disk")
             vm.command("disk", "Primary IDE disk: 16 MiB")
@@ -141,7 +142,7 @@ def main():
             vm.expect("Installation complete.", timeout=60)
             vm.expect("xura> ")
         with VirtualMachine(args.qemu, disk) as vm:
-            vm.expect("XuraOS 0.6.1 | x86-64")
+            vm.expect("XuraOS 0.10.0 | x86-64")
             vm.expect("Installed disk session")
             vm.expect("Memory ready: PMM, VMM and kernel heap")
             vm.expect("Scheduler ready: round robin, 5 ticks")
@@ -150,6 +151,7 @@ def main():
             vm.command("run", "Hello from Ring 3!")
             vm.command("usertest", "User self-test passed.")
             vm.command("note XuraOS persistent storage", "Note saved.")
+            vm.command("write saved.txt retained", "OK")
         with VirtualMachine(args.qemu, disk) as vm:
             vm.expect("Installed disk session")
             vm.expect("xura> ")
@@ -157,6 +159,9 @@ def main():
             vm.send("shutdown")
             vm.process.wait(timeout=10)
         check_reinstallation(args.qemu, disk, args.iso.resolve())
+        with VirtualMachine(args.qemu, disk) as vm:
+            vm.expect("xura> ")
+            vm.command("cat saved.txt", "\r\nretained\r\n")
         if args.legacy_iso:
             old_disk = Path(temp) / "legacy.img"
             with old_disk.open("wb") as file:
@@ -170,6 +175,19 @@ def main():
                 vm.expect("Installed disk session")
                 vm.expect("xura> ")
                 vm.command("note XuraOS persistent storage", "Note saved.")
+            # Pre-0.7 installations did not use the kernel extension area.
+            if not any(old_disk.read_bytes()[128 * 512:191 * 512]):
+                with old_disk.open("r+b") as file:
+                    file.seek(128 * 512)
+                    file.write(b"old data")
+                before = old_disk.read_bytes()
+                with VirtualMachine(args.qemu, old_disk, args.iso.resolve()) as vm:
+                    vm.expect("xura> ")
+                    vm.command("install", "Kernel extension area contains data.")
+                assert old_disk.read_bytes() == before
+                with old_disk.open("r+b") as file:
+                    file.seek(128 * 512)
+                    file.write(b"\0" * 512)
             check_reinstallation(args.qemu, old_disk, args.iso.resolve())
         occupied_disk = Path(temp) / "occupied.img"
         with occupied_disk.open("wb") as file:

@@ -9,12 +9,13 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / "build"
-KERNEL_SECTORS = 64
+KERNEL_SECTORS = 127
+EXTENSION_LBA = 128
 LONG_MODE_SIZE = 1024
 SECTOR = 512
 ISO_BLOCK = 2048
 FLOPPY_SIZE = 1440 * 1024
-VERSION = "0.6.1"
+VERSION = "0.10.0"
 
 
 def toolchain(directory):
@@ -128,6 +129,54 @@ def make_iso(floppy):
     return image
 
 
+def build_apps(tools):
+    """Wrap position-independent application code in a static ELF64 executable."""
+    for name in ("hello", "pid", "parent"):
+        run(tools["gcc"], "-m64", "-c", ROOT / f"apps/{name}.S", "-o", f"{name}.o")
+        run(tools["objcopy"], "-O", "binary", "-j", ".text", f"{name}.o", f"{name}.bin")
+        code = (BUILD / f"{name}.bin").read_bytes()
+        base = 0x8000000000
+        offset = 256
+        ident = b"\x7fELF\x02\x01\x01".ljust(16, b"\0")
+        header = struct.pack("<16sHHIQQQIHHHHHH", ident, 2, 62, 1, base, 64, 0,
+                             0, 64, 56, 2, 0, 0, 0)
+        # RX code and a separate zero-filled RW data page.
+        header += struct.pack("<IIQQQQQQ", 1, 5, offset, base, base, len(code), len(code), 256)
+        header += struct.pack("<IIQQQQQQ", 1, 6, 0, base + 4096, base + 4096, 0, 4096, 4096)
+        image = header.ljust(offset, b"\0") + code
+        if len(image) > 4096:
+            raise SystemExit(f"{name}.elf exceeds one filesystem slot.")
+        (BUILD / f"{name}.elf").write_bytes(image)
+    user_c_options = [
+        "-m64", "-march=x86-64", "-mabi=sysv", "-mno-red-zone",
+        "-ffreestanding", "-fno-pie", "-fno-pic", "-fno-stack-protector",
+        "-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-fno-builtin",
+        "-mgeneral-regs-only", "-nostdinc", "-Os", "-Wall", "-Wextra", "-Werror",
+    ]
+    run(tools["gcc"], "-m64", "-c", ROOT / "apps/crt0.S", "-o", "crt0.o")
+    for source in ("userlib", "c_hello"):
+        run(tools["gcc"], *user_c_options, "-c", ROOT / f"apps/{source}.c",
+            "-o", f"{source}.o")
+    run(tools["ld"], "-m", "i386pep", "--image-base", "0", "--disable-reloc-section",
+        "--section-alignment", "16", "--file-alignment", "16", "-T", ROOT / "apps/user.ld",
+        "-o", "c_hello.linked", "crt0.o", "userlib.o", "c_hello.o")
+    run(tools["objcopy"], "-O", "binary", "c_hello.linked", "c_hello.bin")
+    c_code = (BUILD / "c_hello.bin").read_bytes()
+    if len(c_code) > 4096:
+        raise SystemExit("c_hello.elf exceeds one filesystem slot.")
+    base = 0x8000000000
+    offset = 256
+    ident = b"\x7fELF\x02\x01\x01".ljust(16, b"\0")
+    # crt0 is first in .text.startup and currently begins at this flat offset.
+    entry = base + 0x80
+    header = struct.pack("<16sHHIQQQIHHHHHH", ident, 2, 62, 1, entry, 64, 0,
+                         0, 64, 56, 2, 0, 0, 0)
+    header += struct.pack("<IIQQQQQQ", 1, 5, offset, base, base, len(c_code), len(c_code), 256)
+    header += struct.pack("<IIQQQQQQ", 1, 6, 0, base + 4096, base + 4096, 0, 4096, 4096)
+    (BUILD / "c_hello.elf").write_bytes(header.ljust(offset, b"\0") + c_code)
+    run(tools["as"], "--64", ROOT / "apps/images.s", "-o", "images.o")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--toolchain", help="Directory containing GNU compiler and binutils")
@@ -145,13 +194,15 @@ def main():
     run(tools["as"], "--64", ROOT / "kernel/entry.s", "-o", "entry.o")
     run(tools["as"], "--64", ROOT / "kernel/interrupt_stubs.s", "-o", "interrupt_stubs.o")
     run(tools["gcc"], "-m64", "-c", ROOT / "kernel/user_program.S", "-o", "user_program.o")
+    build_apps(tools)
     compiler_options = [
         "-m64", "-march=x86-64", "-mabi=sysv", "-mno-red-zone",
         "-ffreestanding", "-fno-pie", "-fno-pic", "-fno-stack-protector",
         "-fno-leading-underscore", "-fno-asynchronous-unwind-tables", "-fno-unwind-tables",
         "-fno-builtin", "-mgeneral-regs-only", "-Os", "-Wall", "-Wextra", "-Werror",
     ]
-    modules = ("kernel", "interrupts", "memory", "heap", "memory_test", "tasks", "task_test", "user")
+    modules = ("kernel", "shell", "disk", "fs", "elf", "interrupts", "memory", "heap",
+               "memory_test", "tasks", "task_test", "user")
     for module in modules:
         run(tools["gcc"], *compiler_options, "-c", ROOT / f"kernel/{module}.c",
             "-o", f"{module}.o")
@@ -160,7 +211,7 @@ def main():
                           "-m", "elf_x86_64", "--build-id=none"]
     run(tools["ld"], *linker_options, "-T", ROOT / "kernel/link.ld",
         "-o", "kernel.linked", "entry.o", *(f"{module}.o" for module in modules),
-        "interrupt_stubs.o", "user_program.o")
+        "interrupt_stubs.o", "user_program.o", "images.o")
     run(tools["objcopy"], "-O", "binary", "kernel.linked", "kernel.bin")
 
     boot = (BUILD / "boot.bin").read_bytes()
@@ -172,8 +223,10 @@ def main():
         raise SystemExit("Long-mode boot stage exceeds its 1 KiB limit.")
     payload = long_mode.ljust(LONG_MODE_SIZE, b"\x00") + kernel
     if not kernel or len(payload) > KERNEL_SECTORS * SECTOR:
-        raise SystemExit("Boot stage and kernel exceed the bootloader's 32 KiB limit.")
-    floppy = (boot + payload.ljust(KERNEL_SECTORS * SECTOR, b"\x00")).ljust(FLOPPY_SIZE, b"\x00")
+        raise SystemExit("Boot stage and kernel exceed the bootloader's 127-sector limit.")
+    payload = payload.ljust(KERNEL_SECTORS * SECTOR, b"\x00")
+    first = boot + payload[:64 * SECTOR]
+    floppy = (first.ljust(EXTENSION_LBA * SECTOR, b"\0") + payload[64 * SECTOR:]).ljust(FLOPPY_SIZE, b"\0")
     (BUILD / "xuraos-floppy.img").write_bytes(floppy)
     iso = BUILD / f"xuraos-{VERSION}-x86_64.iso"
     iso.write_bytes(make_iso(floppy))

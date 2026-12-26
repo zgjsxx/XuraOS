@@ -10,7 +10,8 @@
 
 void tasks_init(void);
 u64 task_create(const char *name, void (*entry)(void *), void *argument);
-u64 task_create_user(struct user_process *process, u64 mode, u64 argument);
+u64 task_create_user(u64 mode, u64 argument);
+int task_wait_user(u64 id, struct user_process *result);
 struct interrupt_frame *task_user_interrupt(struct interrupt_frame *frame);
 void task_yield(void);
 void task_sleep(u64 ticks);

@@ -4,17 +4,16 @@
 #include "interrupts.h"
 #include "memory.h"
 #include "tasks.h"
+#include "fs.h"
+#include "disk.h"
+#include "shell.h"
 
-#define KERNEL_SECTORS 64
+#define KERNEL_SECTORS 127
+#define EXTENSION_LBA 128
 #define PAYLOAD_SECTORS (KERNEL_SECTORS + 1)
-#define NOTE_SECTOR PAYLOAD_SECTORS
+#define NOTE_SECTOR 65
 #define MARKER_OFFSET 440
 #define COM1 0x3f8
-#define ATA_BASE 0x1f0
-#define ATA_BUSY 0x80
-#define ATA_READY_DATA 0x08
-#define ATA_ERROR 0x21
-
 static volatile u16 *const vga = (volatile u16 *)0xb8000;
 static unsigned row, column;
 static u32 boot_drive;
@@ -83,21 +82,26 @@ static void clear(void) {
     update_cursor();
 }
 
-static void putc(char c) {
+void console_left(void) {
+    if (column)
+        column--;
+    else if (row) {
+        row--;
+        column = 79;
+    }
+    serial_put('\b');
+    update_cursor();
+}
+
+void console_putc(char c) {
     if (c == '\n') {
         serial_put('\r');
         serial_put('\n');
         column = 0;
         row++;
     } else if (c == '\b') {
-        if (column) {
-            column--;
-        } else if (row) {
-            row--;
-            column = 79;
-        }
+        console_left();
         vga[row * 80 + column] = 0x0720;
-        serial_put('\b');
         serial_put(' ');
         serial_put('\b');
     } else {
@@ -120,7 +124,7 @@ static void putc(char c) {
 
 void print(const char *text) {
     while (*text)
-        putc(*text++);
+        console_putc(*text++);
 }
 
 void print_number(u64 n) {
@@ -131,14 +135,14 @@ void print_number(u64 n) {
         n /= 10;
     } while (n);
     while (count)
-        putc(digits[--count]);
+        console_putc(digits[--count]);
 }
 
 void print_hex(u64 number) {
     static const char digits[] = "0123456789abcdef";
     print("0x");
     for (int shift = 60; shift >= 0; shift -= 4)
-        putc(digits[(number >> shift) & 0xf]);
+        console_putc(digits[(number >> shift) & 0xf]);
 }
 
 static int equal(const char *first, const char *second) {
@@ -160,8 +164,9 @@ static int starts_with(const char *text, const char *prefix) {
 static char *shell_command(char *line) {
     while (*line == ' ')
         line++;
-    /* Preserve the literal text supplied to echo and note. */
-    if (!starts_with(line, "echo ") && !starts_with(line, "note ")) {
+    /* Preserve the literal text supplied to echo, note and write. */
+    if (!starts_with(line, "echo ") && !starts_with(line, "note ") &&
+        !starts_with(line, "write ")) {
         char *end = line;
         while (*end)
             end++;
@@ -171,7 +176,46 @@ static char *shell_command(char *line) {
     return line;
 }
 
-static int get_key(void) {
+static int serial_key(u8 c) {
+    static u8 escape, serial_cr;
+    if (c == '\n' && serial_cr) {
+        serial_cr = 0;
+        return 0;
+    }
+    serial_cr = c == '\r';
+    if (c == 27) {
+        escape = 1;
+        return 0;
+    }
+    if (escape == 1 && (c == '[' || c == 'O')) {
+        escape = 2;
+        return 0;
+    }
+    if (escape == 2 && (c == '1' || c == '3' || c == '4')) {
+        escape = c;
+        return 0;
+    }
+    if (escape) {
+        u8 sequence = escape;
+        escape = 0;
+        if (sequence == 2) {
+            if (c == 'A') return KEY_UP;
+            if (c == 'B') return KEY_DOWN;
+            if (c == 'C') return KEY_RIGHT;
+            if (c == 'D') return KEY_LEFT;
+            if (c == 'H') return KEY_HOME;
+            if (c == 'F') return KEY_END;
+        } else if (c == '~') {
+            if (sequence == '1') return KEY_HOME;
+            if (sequence == '3') return KEY_DELETE;
+            if (sequence == '4') return KEY_END;
+        }
+        return 0;
+    }
+    return c == '\r' ? '\n' : c == 127 ? '\b' : c;
+}
+
+int console_key(void) {
     static const char keys[128] = {
         [2]='1', [3]='2', [4]='3', [5]='4', [6]='5', [7]='6',
         [8]='7', [9]='8', [10]='9', [11]='0', [12]='-', [13]='=',
@@ -189,17 +233,10 @@ static int get_key(void) {
         [26]='{', [27]='}', [39]=':', [40]='"', [41]='~', [43]='|',
         [51]='<', [52]='>', [53]='?'
     };
-    static u8 shifts, caps, extended, serial_cr;
+    static u8 shifts, caps, extended, control;
     console_poll_input();
-    if (serial_tail != serial_head) {
-        u8 c = serial_input[serial_tail++];
-        if (c == '\n' && serial_cr) {
-            serial_cr = 0;
-            return 0;
-        }
-        serial_cr = c == '\r';
-        return c == '\r' ? '\n' : c == 127 ? '\b' : c;
-    }
+    if (serial_tail != serial_head)
+        return serial_key(serial_input[serial_tail++]);
     int scancode;
     if (interrupts_keyboard_active()) {
         scancode = interrupts_keyboard_read();
@@ -212,11 +249,26 @@ static int get_key(void) {
     }
     u8 code = (u8)scancode;
     if (code == 0xe0 || code == 0xe1) {
-        extended = 1;
+        extended = code;
+        return 0;
+    }
+    if (code == 29 || code == 157) {
+        control = code == 29;
+        extended = 0;
         return 0;
     }
     if (extended) {
+        u8 prefix = extended;
         extended = 0;
+        if (prefix == 0xe0) {
+            if (code == 0x48) return KEY_UP;
+            if (code == 0x50) return KEY_DOWN;
+            if (code == 0x4b) return KEY_LEFT;
+            if (code == 0x4d) return KEY_RIGHT;
+            if (code == 0x47) return KEY_HOME;
+            if (code == 0x4f) return KEY_END;
+            if (code == 0x53) return KEY_DELETE;
+        }
         return 0;
     }
     if (code == 42 || code == 54) {
@@ -234,6 +286,8 @@ static int get_key(void) {
     if (code & 0x80)
         return 0;
     char c = keys[code];
+    if (control && (c == 'c' || c == 'u'))
+        return c - 'a' + 1;
     if (c >= 'a' && c <= 'z' && (!!shifts != caps))
         c = (char)(c - 'a' + 'A');
     else if (shifts && shifted[code])
@@ -241,136 +295,31 @@ static int get_key(void) {
     return c;
 }
 
-static void read_line(char *buffer, unsigned capacity) {
+/* Installation confirmations never use shell history. */
+static void read_confirmation(char *buffer, unsigned capacity) {
     unsigned length = 0;
     for (;;) {
-        int c = get_key();
+        int c = console_key();
+        if (c == 3) {
+            buffer[0] = 0;
+            print("^C\n");
+            return;
+        }
         if (c == '\n') {
             buffer[length] = 0;
-            putc('\n');
+            console_putc('\n');
             return;
         }
         if (c == '\b' && length) {
             length--;
-            putc('\b');
+            console_putc('\b');
         } else if (c >= 32 && c <= 126 && length + 1 < capacity) {
             buffer[length++] = (char)c;
-            putc((char)c);
+            console_putc((char)c);
         }
         if (!c)
             task_sleep(1);
     }
-}
-
-static void ata_delay(void) {
-    for (int i = 0; i < 4; i++)
-        inb(0x3f6);
-}
-
-static int ata_wait(int need_data) {
-    for (u32 attempt = 0; attempt < 1000000; attempt++) {
-        u8 status = inb(ATA_BASE + 7);
-        if (status == 0 || status == 0xff)
-            return 0;
-        if (status & ATA_BUSY)
-            continue;
-        if (status & ATA_ERROR)
-            return 0;
-        if (need_data ? (status & ATA_READY_DATA) : !(status & ATA_READY_DATA))
-            return 1;
-    }
-    return 0;
-}
-
-static u32 ata_identify(void) {
-    u16 words[256];
-    outb(0x3f6, 2);
-    outb(ATA_BASE + 6, 0xa0);
-    ata_delay();
-    outb(ATA_BASE + 2, 0);
-    outb(ATA_BASE + 3, 0);
-    outb(ATA_BASE + 4, 0);
-    outb(ATA_BASE + 5, 0);
-    outb(ATA_BASE + 7, 0xec);
-    ata_delay();
-    if (!ata_wait(1) || inb(ATA_BASE + 4) || inb(ATA_BASE + 5))
-        return 0;
-    for (unsigned i = 0; i < 256; i++)
-        words[i] = inw(ATA_BASE);
-    if (!(words[49] & (1 << 9)))
-        return 0;
-    if ((words[106] & 0xd000) == 0x5000 &&
-        (((u32)words[118] << 16) | words[117]) != 256)
-        return 0;
-    return ((u32)words[61] << 16) | words[60];
-}
-
-static int ata_select(u32 lba) {
-    if (lba >= (1u << 28))
-        return 0;
-    outb(ATA_BASE + 6, 0xe0 | (u8)(lba >> 24));
-    ata_delay();
-    if (!ata_wait(0))
-        return 0;
-    outb(ATA_BASE + 2, 1);
-    outb(ATA_BASE + 3, (u8)lba);
-    outb(ATA_BASE + 4, (u8)(lba >> 8));
-    outb(ATA_BASE + 5, (u8)(lba >> 16));
-    return 1;
-}
-
-static int ata_read(u32 lba, u8 *data) {
-    if (!ata_select(lba))
-        return 0;
-    outb(ATA_BASE + 7, 0x20);
-    ata_delay();
-    if (!ata_wait(1))
-        return 0;
-    for (unsigned i = 0; i < 512; i += 2) {
-        u16 word = inw(ATA_BASE);
-        data[i] = (u8)word;
-        data[i + 1] = (u8)(word >> 8);
-    }
-    return ata_wait(0);
-}
-
-static int ata_write(u32 lba, const u8 *data) {
-    if (!ata_select(lba))
-        return 0;
-    outb(ATA_BASE + 7, 0x30);
-    ata_delay();
-    if (!ata_wait(1))
-        return 0;
-    for (unsigned i = 0; i < 512; i += 2)
-        outw(ATA_BASE, (u16)data[i] | (u16)((u16)data[i + 1] << 8));
-    ata_delay();
-    if (!ata_wait(0))
-        return 0;
-    outb(ATA_BASE + 7, 0xe7);
-    ata_delay();
-    return ata_wait(0);
-}
-
-static int same_bytes(const u8 *data, const u8 *expected, unsigned size) {
-    for (unsigned i = 0; i < size; i++) {
-        if (data[i] != expected[i])
-            return 0;
-    }
-    return 1;
-}
-
-static int blank_sector(const u8 *data) {
-    for (unsigned i = 0; i < 512; i++) {
-        if (data[i])
-            return 0;
-    }
-    return 1;
-}
-
-static int write_verified(u32 lba, const u8 *source) {
-    u8 sector[512];
-    return ata_write(lba, source) && ata_read(lba, sector) &&
-           same_bytes(sector, source, sizeof(sector));
 }
 
 /* The marker alone is insufficient: also check both boot stages against
@@ -379,16 +328,15 @@ static int known_loader(const u8 *disk, const u8 *payload) {
     const unsigned size = 3 * 512;
     if (same_bytes(disk, payload, size))
         return 1;
-    u32 crc = 0xffffffffu;
-    for (unsigned i = 0; i < size; i++) {
-        crc ^= disk[i];
-        for (unsigned bit = 0; bit < 8; bit++)
-            crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
-    }
-    crc = ~crc;
+    u32 crc = disk_crc(disk, size);
     return crc == 0xee12929au ||  /* 0.1.0, 32-bit */
            crc == 0x0e2887adu ||  /* 0.2.0, 64-bit */
            crc == 0x50fc90f1u;    /* 0.3.0 through 0.6.0 */
+}
+
+/* The preserved image is contiguous in RAM but skips disk LBAs 65..127. */
+static u32 disk_lba(u32 index) {
+    return index < NOTE_SECTOR ? index : EXTENSION_LBA + index - NOTE_SECTOR;
 }
 
 static void reinstall(const u8 *payload, u32 capacity) {
@@ -398,7 +346,7 @@ static void reinstall(const u8 *payload, u32 capacity) {
         return;
     }
     for (u32 lba = 0; lba < PAYLOAD_SECTORS; lba++) {
-        if (!ata_read(lba, backup + lba * 512)) {
+        if (!ata_read(disk_lba(lba), backup + lba * 512)) {
             print("Cannot read target disk.\n");
             goto done;
         }
@@ -407,13 +355,21 @@ static void reinstall(const u8 *payload, u32 capacity) {
         print("Unrecognized XuraOS boot layout. Reinstallation refused.\n");
         goto done;
     }
+    if (!same_bytes(backup, payload, 3 * 512)) {
+        for (u32 i = NOTE_SECTOR; i < PAYLOAD_SECTORS; i++) {
+            if (!blank_sector(backup + i * 512)) {
+                print("Kernel extension area contains data. Reinstallation refused.\n");
+                goto done;
+            }
+        }
+    }
     print("XuraOS detected on primary IDE disk, ");
     print_number(capacity / 2048);
     print(" MiB.\n");
-    print("Replace sectors 0-64 with this ISO. Keep the note at sector 65.\n");
+    print("Replace sectors 0-64 and 128-190. Keep the note at sector 65.\n");
     print("Type REINSTALL to continue: ");
     char answer[16];
-    read_line(answer, sizeof(answer));
+    read_confirmation(answer, sizeof(answer));
     if (!equal(answer, "REINSTALL")) {
         print("Reinstallation cancelled.\n");
         goto done;
@@ -422,12 +378,12 @@ static void reinstall(const u8 *payload, u32 capacity) {
        while the original image is still available in RAM. */
     for (u32 step = 1; step <= PAYLOAD_SECTORS; step++) {
         u32 lba = step % PAYLOAD_SECTORS;
-        if (write_verified(lba, payload + lba * 512))
+        if (write_verified(disk_lba(lba), payload + lba * 512))
             continue;
         int restored = 1;
         for (u32 previous = 1; previous <= step; previous++) {
             u32 target = previous % PAYLOAD_SECTORS;
-            if (!write_verified(target, backup + target * 512))
+            if (!write_verified(disk_lba(target), backup + target * 512))
                 restored = 0;
         }
         print(restored ? "Reinstallation failed. Original system restored.\n"
@@ -448,7 +404,7 @@ static void install(void) {
         return;
     }
     u32 capacity = ata_identify();
-    if (capacity <= NOTE_SECTOR) {
+    if (capacity < FS_END_LBA) {
         print("No supported primary IDE disk found.\n");
         return;
     }
@@ -464,29 +420,30 @@ static void install(void) {
         print("Target disk is not blank. Installation refused.\n");
         return;
     }
-    for (u32 lba = 1; lba <= NOTE_SECTOR; lba++) {
+    for (u32 i = 1; i <= PAYLOAD_SECTORS; i++) {
+        u32 lba = i == PAYLOAD_SECTORS ? NOTE_SECTOR : disk_lba(i);
         if (!ata_read(lba, sector)) {
             print("Cannot read target disk.\n");
             return;
         }
         if (!blank_sector(sector) &&
-            (lba == NOTE_SECTOR || !same_bytes(sector, payload + lba * 512, 512))) {
+            (lba == NOTE_SECTOR || !same_bytes(sector, payload + i * 512, 512))) {
             print("Target install area contains data. Installation refused.\n");
             return;
         }
     }
     print("Install to primary IDE disk, ");
     print_number(capacity / 2048);
-    print(" MiB. This writes the first 66 sectors.\n");
+    print(" MiB. This writes sectors 0-65 and 128-190.\n");
     print("Type YES to continue: ");
-    read_line(answer, sizeof(answer));
+    read_confirmation(answer, sizeof(answer));
     if (!equal(answer, "YES")) {
         print("Installation cancelled.\n");
         return;
     }
     for (u32 lba = 1; lba < PAYLOAD_SECTORS; lba++) {
         const u8 *source = payload + lba * 512;
-        if (!write_verified(lba, source)) {
+        if (!write_verified(disk_lba(lba), source)) {
             print("Kernel write or verification failed. Disk is not bootable.\n");
             return;
         }
@@ -518,19 +475,17 @@ static void note(const char *value) {
     } else if (ata_read(NOTE_SECTOR, sector)) {
         for (unsigned i = 0; i < 512 && sector[i]; i++) {
             if (sector[i] >= 32 && sector[i] <= 126)
-                putc((char)sector[i]);
+                console_putc((char)sector[i]);
         }
-        putc('\n');
+        console_putc('\n');
     } else {
         print("Note read failed.\n");
     }
 }
 
 static void help(void) {
-    print("help            List commands\n");
-    print("version         Show system version\n");
-    print("clear           Clear the console\n");
-    print("echo <text>     Print text\n");
+    print("help  version  clear  history  pwd  cd [path]  ls [path]\n");
+    print("echo <text>     Print text, or use > and >> to write files\n");
     print("disk            Detect primary IDE storage\n");
     print("install         Install or reinstall XuraOS on the primary IDE disk\n");
     print("note [text]     Read or save a persistent note\n");
@@ -542,8 +497,16 @@ static void help(void) {
     print("tasks           List kernel tasks and CPU ticks\n");
     print("spawn           Start a background demo task\n");
     print("tasktest        Test preemption, sleep and task cleanup\n");
-    print("run             Run the built-in Ring 3 program\n");
+    print("Up/Down: history   Left/Right: edit   Ctrl+C: cancel input\n");
+    print("cp <src> <dst>  Copy a file\n");
+    print("mkdir <path>    Create a directory\n");
+    print("write <path> <text>  Save a text file\n");
+    print("cat <path>      Read a text file\n");
+    print("rm <path>       Remove a file or empty directory\n");
+    print("run [path]      Run an ELF64 program (default: hello.elf)\n");
+    print("./program       Run a file in the current directory\n");
     print("usertest        Test user isolation and system calls\n");
+    print("proctest        Test process creation, waiting and cleanup\n");
     print("break           Test a recoverable breakpoint exception\n");
     print("fault <kind>    Test a fatal exception (divide, ud, page)\n");
     print("reboot          Restart the PC\n");
@@ -551,12 +514,12 @@ static void help(void) {
 }
 
 void kernel_main(u32 drive) {
-    char input[256];
+    char input[SHELL_LINE_SIZE];
     boot_drive = drive;
     serial_init();
     clear();
     interrupts_init();
-    print("XuraOS 0.6.1 | x86-64\n");
+    print("XuraOS 0.10.0 | x86-64\n");
     print(drive < 0x80 ? "Live ISO session\n" : "Installed disk session\n");
     print(interrupts_keyboard_active() ? "Interrupts ready: PIT and PS/2 keyboard\n"
                                        : "Interrupts ready: PIT; keyboard polling fallback\n");
@@ -569,35 +532,50 @@ void kernel_main(u32 drive) {
     tasks_init();
     print("Scheduler ready: round robin, 5 ticks\n");
     print("User mode ready: Ring 3 and int 0x81\n");
+    fs_mount(drive);
     print("Type 'help' for commands.\n\n");
     for (;;) {
-        print("xura> ");
-        read_line(input, sizeof(input));
+        fs_prompt();
+        shell_read(input);
         char *line = shell_command(input);
         if (equal(line, "help"))
             help();
         else if (equal(line, "version"))
-            print("XuraOS 0.6.1 (x86-64 long mode)\n");
+            print("XuraOS 0.10.0 (x86-64 long mode)\n");
         else if (equal(line, "clear"))
             clear();
+        else if (equal(line, "history"))
+            shell_history();
+        else if (equal(line, "echo"))
+            print("\n");
         else if (starts_with(line, "echo ")) {
-            print(line + 5);
-            putc('\n');
+            if (disk_try_lock()) {
+                fs_echo(line + 5);
+                disk_unlock();
+            }
         }
         else if (equal(line, "disk")) {
+            if (!disk_try_lock())
+                continue;
             u32 capacity = ata_identify();
+            disk_unlock();
             if (capacity) {
                 print("Primary IDE disk: ");
                 print_number(capacity / 2048);
                 print(" MiB\n");
             } else
                 print("No primary IDE disk.\n");
-        } else if (equal(line, "install"))
-            install();
-        else if (equal(line, "note"))
-            note(0);
-        else if (starts_with(line, "note "))
-            note(line + 5);
+        } else if (equal(line, "install")) {
+            if (disk_try_lock()) {
+                install();
+                disk_unlock();
+            }
+        } else if (equal(line, "note") || starts_with(line, "note ")) {
+            if (disk_try_lock()) {
+                note(line[4] ? line + 5 : 0);
+                disk_unlock();
+            }
+        }
         else if (equal(line, "irq")) {
             print("IRQ0 timer ticks: ");
             print_number(interrupts_ticks());
@@ -622,9 +600,18 @@ void kernel_main(u32 drive) {
         } else if (equal(line, "tasktest")) {
             task_selftest();
         } else if (equal(line, "run")) {
-            user_run();
+            user_run("/hello.elf");
+        } else if (starts_with(line, "run ")) {
+            char *path = line + 4;
+            while (*path == ' ')
+                path++;
+            user_run(path);
+        } else if (starts_with(line, "./") || starts_with(line, "../") || *line == '/') {
+            user_run(line);
         } else if (equal(line, "usertest")) {
             user_selftest();
+        } else if (equal(line, "proctest")) {
+            process_selftest();
         } else if (equal(line, "break")) {
             __asm__ volatile ("int3");
             print("Breakpoint returned.\n");
@@ -647,7 +634,10 @@ void kernel_main(u32 drive) {
             print("Power-off unavailable. System halted.\n");
             for (;;)
                 __asm__ volatile ("cli; hlt");
-        } else if (*line)
-            print("Unknown command. Try 'help'.\n");
+        } else if (*line && disk_try_lock()) {
+            if (!fs_command(line))
+                print("Unknown command. Try 'help'.\n");
+            disk_unlock();
+        }
     }
 }

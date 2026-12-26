@@ -305,9 +305,9 @@ def load_kernel():
         [(198, 285, PURPLE_LIGHT, "第二阶段"), (285, 468, TEAL_LIGHT, "内核和填充")],
     ]
     labels = [
-        [(127, "LBA 0"), (198, "LBA 1"), (285, "LBA 3"), (468, "LBA 65")],
-        [(127, "0x20000"), (198, "0x20200"), (285, "0x20600"), (468, "0x28200")],
-        [(198, "0x10000"), (285, "0x10400"), (468, "0x18000")],
+        [(127, "LBA 0"), (198, "LBA 1"), (285, "LBA 3"), (468, "LBA 191")],
+        [(127, "0x20000"), (198, "0x20200"), (285, "0x20600"), (468, "0x30000")],
+        [(198, "0x10000"), (285, "0x10400"), (468, "0x1FE00")],
     ]
     for (x0, x1), pieces, breaks in zip(cols, regions, labels):
         for start, end, color, item in pieces:
@@ -322,14 +322,14 @@ def load_kernel():
     f.text(496, 91, "先经 BIOS 装载", 20, BLUE, bold=True, anchor="mt")
     f.arrow([(378, 332), (615, 332)], TEAL, 4)
     f.text(495, 303, "BIOS 读取", 22, TEAL, bold=True, anchor="mt")
-    f.text(495, 353, "LBA 1–64", 20, color=MUTED, mono=True, anchor="mt")
+    f.text(495, 353, "1–64 + 128–190", 20, color=MUTED, mono=True, anchor="mt")
     f.arrow([(873, 246), (1075, 246)], PURPLE, 4)
     f.arrow([(873, 375), (1075, 375)], TEAL, 4)
-    f.text(973, 128, "复制 32 KiB", 22, PURPLE, bold=True, anchor="mt")
-    f.text(973, 161, "后 64 扇区", 19, MUTED, anchor="mt")
+    f.text(973, 128, "复制 63.5 KiB", 22, PURPLE, bold=True, anchor="mt")
+    f.text(973, 161, "后 127 扇区", 19, MUTED, anchor="mt")
     f.text(720, 514, "0x10000 + 第二阶段预留的 1024 字节 = 0x10400（内核入口）",
            25, color=TEAL, bold=True, anchor="mt")
-    f.text(720, 554, "为后续安装保留引导映像的原始内容。各小块高度为示意。", 20, MUTED, anchor="mt")
+    f.text(720, 554, "磁盘跳过 LBA 65–127，内存里紧密拼接。图中高度为示意。", 20, MUTED, anchor="mt")
     f.save("bios-load-kernel.png")
 
 
@@ -434,11 +434,11 @@ def chs_addressing():
 
 
 def disk_layout():
-    f = Figure(1440, 590, "XuraOS 安装后磁盘的前 66 个扇区",
+    f = Figure(1440, 735, "XuraOS 磁盘上的系统、备注和文件",
                "以 512 字节逻辑扇区为单位，磁盘字节偏移 = LBA × 512。")
     left, right = 70, 1370
     x = lambda lba: left + lba / 66 * (right - left)
-    f.text(70, 166, "完整安装区域 · 按扇区数量绘制", 24, bold=True)
+    f.text(70, 166, "第一段启动区和备注 · 按扇区数量绘制", 24, bold=True)
     for a, b, color in [(0, 1, BLUE), (1, 3, PURPLE), (3, 65, TEAL), (65, 66, ORANGE)]:
         f.segment(x(a), 218, x(b), 281, color)
     f.center((x(3), 218, x(65), 281), "内核加载区和填充 · 62 个扇区", 26, WHITE, True)
@@ -459,6 +459,17 @@ def disk_layout():
     f.rect(70, 500, 1370, 558, WHITE, LINE)
     f.text(91, 517, "内核的磁盘偏移 3 × 512 = 0x0600", 25, color=TEAL, bold=True)
     f.text(750, 517, "备注的磁盘偏移 65 × 512 = 0x8200", 25, color=ORANGE, bold=True)
+    f.text(70, 585, "后续区域（按用途展开）", 24, bold=True)
+    for i, (label, detail, color, fill) in enumerate([
+        ("66–127", "保留旧数据", ORANGE, ORANGE_LIGHT),
+        ("128–190", "内核扩展区", TEAL, TEAL_LIGHT),
+        ("191–255", "预留", MUTED, BG),
+        ("256–497", "XuraFS 文件系统", BLUE, BLUE_LIGHT),
+    ]):
+        xx = 70 + i * 330
+        f.rect(xx, 628, xx+307, 707, fill, color)
+        f.center((xx, 628, xx+307, 667), "LBA " + label, 21, color, True, True)
+        f.center((xx, 666, xx+307, 707), detail, 21, color, True)
     f.save("bios-disk-layout.png")
 
 
@@ -577,7 +588,7 @@ def memory_layout():
     f.rect(left, 192, right, 250, WHITE, LINE, radius=0)
     ranges = [
         (0x7C00, 0x7E00, BLUE), (0x10000, 0x10400, PURPLE),
-        (0x10400, 0x18000, TEAL), (0x20000, 0x28200, BLUE),
+        (0x10400, 0x1FE00, TEAL), (0x20000, 0x30000, BLUE),
         (0x30000, 0x33000, ORANGE),
         (0xB8000, 0xB8FA0, BLUE),
     ]
@@ -600,8 +611,8 @@ def memory_layout():
     groups = [
         (0x7C00, 0x7E00, "第一阶段引导扇区", "512 B", BLUE_LIGHT, BLUE),
         (0x10000, 0x10400, "第二阶段引导预留空间", "1 KiB", PURPLE_LIGHT, PURPLE),
-        (0x10400, 0x18000, "内核加载区（含剩余填充）", "31 KiB", TEAL_LIGHT, TEAL),
-        (0x20000, 0x28200, "保留的完整启动映像", "65 × 512 B", BLUE_LIGHT, BLUE),
+        (0x10400, 0x1FE00, "内核加载区（含剩余填充）", "62.5 KiB", TEAL_LIGHT, TEAL),
+        (0x20000, 0x30000, "保留的完整启动映像", "128 × 512 B", BLUE_LIGHT, BLUE),
         (0x30000, 0x31000, "PML4", "4 KiB", ORANGE_LIGHT, ORANGE),
         (0x31000, 0x32000, "PDPT", "4 KiB", ORANGE_LIGHT, ORANGE),
         (0x32000, 0x33000, "Page Directory", "4 KiB", ORANGE_LIGHT, ORANGE),

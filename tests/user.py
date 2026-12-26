@@ -43,7 +43,7 @@ def check_user(vm):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
-    parser.add_argument("--iso", type=Path, default=ROOT / "build/xuraos-0.6.1-x86_64.iso")
+    parser.add_argument("--iso", type=Path, default=ROOT / "build/xuraos-0.10.0-x86_64.iso")
     parser.add_argument("--ram", type=int, nargs="+", default=[32, 128])
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="xuraos-user-test-") as temp:

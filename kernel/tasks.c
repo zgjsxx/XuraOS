@@ -9,14 +9,15 @@
 #define STACK_STRIDE (STACK_SIZE + PAGE_SIZE)
 #define IDLE_SLOT (TASK_COUNT - 1)
 
-enum task_state { UNUSED, READY, RUNNING, SLEEPING, EXITED };
+enum task_state { UNUSED, READY, RUNNING, SLEEPING, BLOCKED, EXITED, ZOMBIE };
 
 struct task {
     u64 id;
     const char *name;
     enum task_state state;
     struct interrupt_frame *frame;
-    struct user_process *process;
+    struct user_process process;
+    u64 parent_id, waiting_for;
     void (*entry)(void *);
     void *argument;
     u64 wake;
@@ -99,17 +100,31 @@ void tasks_init(void) {
    exited task. A slot becomes reusable only after its mappings are gone. */
 static void reap_exited(void) {
     for (unsigned slot = 1; slot < IDLE_SLOT; slot++) {
-        if (slot != current && tasks[slot].state == EXITED) {
-            if (tasks[slot].process)
-                user_space_destroy(tasks[slot].process->root);
+        struct task *task = &tasks[slot];
+        if (slot != current && task->state == EXITED) {
+            if (task->process.root) {
+                user_space_destroy(task->process.root);
+                task->process.root = 0;
+            }
             release_stack(slot, STACK_PAGES);
-            tasks[slot] = (struct task){0};
+            task->frame = 0;
+            task->state = ZOMBIE;
         }
+        if (task->state == ZOMBIE && !task->parent_id)
+            *task = (struct task){0};
     }
 }
 
+static struct task *find_task(u64 id) {
+    for (unsigned slot = 0; slot < IDLE_SLOT; slot++) {
+        if (tasks[slot].state != UNUSED && tasks[slot].id == id)
+            return &tasks[slot];
+    }
+    return 0;
+}
+
 static u64 create_task(const char *name, void (*entry)(void *), void *argument,
-                       struct user_process *process, u64 mode, u64 value) {
+                       int user, u64 mode, u64 value) {
     u64 flags = irq_save();
     reap_exited();
     u64 id = 0;
@@ -119,14 +134,15 @@ static u64 create_task(const char *name, void (*entry)(void *), void *argument,
         if (!allocate_stack(slot))
             break;
         struct task *task = &tasks[slot];
-        *task = (struct task){.name = name, .entry = entry, .argument = argument,
-                              .process = process};
+        *task = (struct task){.name = name, .entry = entry, .argument = argument};
         initialize_frame(task, stack_base(slot) + STACK_SIZE);
-        if (process && !user_load(process, task->frame, mode, value)) {
+        if (user && !user_load(&task->process, task->frame, mode, value)) {
             release_stack(slot, STACK_PAGES);
             *task = (struct task){0};
             break;
         }
+        if (user)
+            task->parent_id = tasks[current].id;
         task->id = id = next_id++;
         task->state = READY;
         break;
@@ -141,10 +157,10 @@ u64 task_create(const char *name, void (*entry)(void *), void *argument) {
     return create_task(name, entry, argument, 0, 0, 0);
 }
 
-u64 task_create_user(struct user_process *process, u64 mode, u64 argument) {
-    if (!initialized || !process)
+u64 task_create_user(u64 mode, u64 argument) {
+    if (!initialized)
         return 0;
-    return create_task("user", 0, 0, process, mode, argument);
+    return create_task("user", 0, 0, 1, mode, argument);
 }
 
 static struct interrupt_frame *schedule(struct interrupt_frame *frame) {
@@ -168,11 +184,46 @@ static struct interrupt_frame *schedule(struct interrupt_frame *frame) {
     }
     current = selected;
     tasks[current].state = RUNNING;
-    struct user_process *process = tasks[current].process;
-    if (process)
+    u64 root = tasks[current].process.root;
+    if (root)
         user_set_kernel_stack(stack_base(current) + STACK_SIZE);
-    activate_address_space(process ? process->root : 0);
+    activate_address_space(root);
     return tasks[current].frame;
+}
+
+/* The task table is also the wait queue: a blocked parent records the
+   exact child it needs. Interrupts stay disabled from lookup to suspension. */
+int task_wait_user(u64 id, struct user_process *result) {
+    u64 flags = irq_save();
+    struct task *parent = &tasks[current];
+    struct task *child = find_task(id);
+    if (!child || child->parent_id != parent->id) {
+        irq_restore(flags);
+        return 0;
+    }
+    if (child->state != EXITED && child->state != ZOMBIE) {
+        parent->waiting_for = id;
+        parent->state = BLOCKED;
+        task_yield();
+        parent->waiting_for = 0;
+    }
+    reap_exited();
+    *result = child->process;
+    *child = (struct task){0};
+    irq_restore(flags);
+    return 1;
+}
+
+static void finish_process(struct task *task) {
+    /* Orphans belong to the kernel. Their exit records need no waiter. */
+    for (unsigned slot = 1; slot < IDLE_SLOT; slot++) {
+        if (tasks[slot].parent_id == task->id)
+            tasks[slot].parent_id = 0;
+    }
+    struct task *parent = find_task(task->parent_id);
+    if (parent && parent->state == BLOCKED && parent->waiting_for == task->id)
+        parent->state = READY;
+    task->state = EXITED;
 }
 
 static void sleep_current(u64 ticks) {
@@ -184,13 +235,13 @@ static void sleep_current(u64 ticks) {
 
 struct interrupt_frame *task_user_interrupt(struct interrupt_frame *frame) {
     struct task *task = &tasks[current];
-    struct user_process *process = task->process;
+    struct user_process *process = &task->process;
     if (frame->vector != USER_CALL_VECTOR) {
-        process->fault = (unsigned)frame->vector;
-        process->error = frame->error;
+        process->result.fault = frame->vector;
+        process->result.error = frame->error;
         if (frame->vector == 14)
-            __asm__ volatile ("mov %%cr2, %0" : "=r"(process->address));
-        task->state = EXITED;
+            __asm__ volatile ("mov %%cr2, %0" : "=r"(process->result.address));
+        finish_process(task);
         return schedule(frame);
     }
     switch (frame->rax) {
@@ -200,6 +251,18 @@ struct interrupt_frame *task_user_interrupt(struct interrupt_frame *frame) {
     case SYS_WRITE:
         frame->rax = user_write(process->root, frame->rdi, frame->rsi);
         return frame;
+    case SYS_SPAWN:
+        frame->rax = user_spawn(process->root, frame->rdi, frame->rsi);
+        return frame;
+    case SYS_WAIT: {
+        struct user_process child;
+        frame->rax = (u64)-1;
+        if (user_writable(process->root, frame->rsi, sizeof(child.result)) &&
+            task_wait_user(frame->rdi, &child) &&
+            user_copy_to(process->root, frame->rsi, (const u8 *)&child.result, sizeof(child.result)))
+            frame->rax = frame->rdi;
+        return frame;
+    }
     case SYS_ALLOC_PAGE:
         frame->rax = user_alloc_page(process->root);
         return frame;
@@ -216,8 +279,8 @@ struct interrupt_frame *task_user_interrupt(struct interrupt_frame *frame) {
     case SYS_YIELD:
         break;
     case SYS_EXIT:
-        process->status = frame->rdi;
-        task->state = EXITED;
+        process->result.status = frame->rdi;
+        finish_process(task);
         break;
     default:
         frame->rax = (u64)-1;
@@ -241,8 +304,8 @@ struct interrupt_frame *task_on_tick(struct interrupt_frame *frame, u64 now) {
     struct task *task = &tasks[current];
     task->ticks++;
     if (++task->slice >= TASK_QUANTUM || (current == IDLE_SLOT && woke)) {
-        if (task->process && (frame->cs & 3) == 3)
-            task->process->preemptions++;
+        if (task->process.root && (frame->cs & 3) == 3)
+            task->process.preemptions++;
         return schedule(frame);
     }
     return frame;
@@ -272,7 +335,7 @@ void task_sleep(u64 ticks) {
 
 void task_exit(void) {
     irq_save();
-    tasks[current].state = EXITED;
+    finish_process(&tasks[current]);
     task_yield();
     for (;;)
         __asm__ volatile ("cli; hlt");
@@ -281,13 +344,8 @@ void task_exit(void) {
 int task_alive(u64 id) {
     u64 flags = irq_save();
     reap_exited();
-    int alive = 0;
-    for (unsigned slot = 0; slot < IDLE_SLOT; slot++) {
-        if (tasks[slot].state != UNUSED && tasks[slot].id == id) {
-            alive = 1;
-            break;
-        }
-    }
+    struct task *task = find_task(id);
+    int alive = task && task->state != EXITED && task->state != ZOMBIE;
     irq_restore(flags);
     return alive;
 }
@@ -305,7 +363,9 @@ unsigned task_count(void) {
 }
 
 void task_list(void) {
-    static const char *const state_names[] = {"unused", "ready", "running", "sleeping", "exited"};
+    static const char *const state_names[] = {
+        "unused", "ready", "running", "sleeping", "blocked", "exited", "zombie"
+    };
     struct task snapshot[TASK_COUNT];
     u64 flags = irq_save();
     reap_exited();

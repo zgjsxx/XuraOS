@@ -26,14 +26,9 @@ user_image:
     je pages
     cmpq $USER_EXECUTE_PROBE, %rdi
     je execute_probe
-    leaq message(%rip), %rdi
-    movl $(message_end - message), %esi
-    movl $SYS_WRITE, %eax
-    int $USER_CALL_VECTOR
-    cmpq %rsi, %rax
-    jne failed
-    xorl %edi, %edi
-    jmp exit
+    cmpq $USER_PROCESS_PROBE, %rdi
+    je process_probe
+    jmp failed
 
 isolation:
     movl $SYS_GETPID, %eax
@@ -146,13 +141,70 @@ privileged:
     jmp failed
 kernel_gate:
     int $0x80
+    jmp failed
+
+/* Exercise the real user ABI, including invalid pointers that must not
+   consume a child's status. RSI selects normal waiting or orphaning. */
+process_probe:
+    movq %rsi, %r14
+    movabsq $0x10400, %rdi
+    movl $10, %esi
+    movl $SYS_SPAWN, %eax
+    int $USER_CALL_VECTOR
+    cmpq $-1, %rax
+    jne failed
+    leaq child_path(%rip), %rdi
+    movl $(SPAWN_PATH_MAX + 1), %esi
+    movl $SYS_SPAWN, %eax
+    int $USER_CALL_VECTOR
+    cmpq $-1, %rax
+    jne failed
+    movl $(child_end - child_path), %esi
+    movl $SYS_SPAWN, %eax
+    int $USER_CALL_VECTOR
+    testq %rax, %rax
+    jle failed
+    movq %rax, %r12
+    testq %r14, %r14
+    jnz probe_done
+    movl $SYS_GETPID, %eax
+    int $USER_CALL_VECTOR
+    movq %rax, %rdi
+    subq $32, %rsp
+    movq %rsp, %rsi
+    call reject_wait
+    movq %r12, %rdi
+    movabsq $USER_BASE, %rsi
+    call reject_wait
+    movabsq $(USER_BASE + 0x1ff0), %rsi
+    call reject_wait
+    movabsq $0x10400, %rsi
+    call reject_wait
+    movq %rsp, %rsi
+    movl $SYS_WAIT, %eax
+    int $USER_CALL_VECTOR
+    cmpq %r12, %rax
+    jne failed
+    cmpq $0, (%rsi)
+    jne failed
+    cmpq $-1, 8(%rsi)
+    jne failed
+    call reject_wait
+probe_done:
+    xorl %edi, %edi
+    jmp exit
+reject_wait:
+    movl $SYS_WAIT, %eax
+    int $USER_CALL_VECTOR
+    cmpq $-1, %rax
+    jne failed
+    ret
+child_path: .ascii "/hello.elf"
+child_end:
 failed:
     movq $-1, %rdi
 exit:
     movl $SYS_EXIT, %eax
     int $USER_CALL_VECTOR
     ud2
-message:
-    .ascii "Hello from Ring 3!\n"
-message_end:
 user_image_end:

@@ -358,8 +358,8 @@ int user_nx_enabled(void) {
 
 /* The shared kernel subtree is supervisor-only. Each user root owns a
    separate PML4[1] subtree, with a read-only image and two writable pages. */
-u64 user_space_create(const u8 *image, u64 size) {
-    if (!size || size > PAGE_SIZE)
+u64 user_space_create(const struct executable *image) {
+    if (!image->code_size || image->code_size > PAGE_SIZE || image->data_size > PAGE_SIZE)
         return 0;
     u64 frames[7];
     unsigned count = 0;
@@ -385,8 +385,10 @@ u64 user_space_create(const u8 *image, u64 size) {
     pt[0] = frames[4] | PAGE_PRESENT | PAGE_USER;
     pt[1] = frames[5] | flags | user_data_flags;
     pt[3] = frames[6] | flags | user_data_flags;
-    for (u64 i = 0; i < size; i++)
-        ((u8 *)frames[4])[i] = image[i];
+    for (u64 i = 0; i < image->code_size; i++)
+        ((u8 *)frames[4])[i] = image->code[i];
+    for (u64 i = 0; i < image->data_size; i++)
+        ((u8 *)frames[5])[i] = image->data[i];
     return frames[0];
 }
 
@@ -444,20 +446,44 @@ void user_space_destroy(u64 root) {
     pmm_free_page(root);
 }
 
-int user_copy_from(u64 root, u8 *buffer, u64 address, u64 size) {
+static int user_access(u64 root, u64 address, u64 size, u64 required) {
     if (address < USER_BASE || address >= USER_END || size > USER_END - address)
         return 0;
     const u64 *pt = (const u64 *)root;
     for (unsigned level = 0; level < 3; level++) {
         u64 entry = pt[table_index(address, level)];
-        if ((entry & (PAGE_PRESENT | PAGE_USER)) != (PAGE_PRESENT | PAGE_USER))
+        if ((entry & required) != required)
             return 0;
         pt = user_table(entry);
     }
+    for (u64 page = align_down(address, PAGE_SIZE); page < address + size; page += PAGE_SIZE) {
+        if ((pt[table_index(page, 3)] & required) != required)
+            return 0;
+    }
+    return 1;
+}
+
+int user_writable(u64 root, u64 address, u64 size) {
+    return user_access(root, address, size, PAGE_PRESENT | PAGE_USER | PAGE_WRITABLE);
+}
+
+int user_copy_to(u64 root, u64 address, const u8 *buffer, u64 size) {
+    if (!user_writable(root, address, size))
+        return 0;
+    const u64 *pt = user_pt(root);
     for (u64 i = 0; i < size; i++) {
         u64 entry = pt[table_index(address + i, 3)];
-        if ((entry & (PAGE_PRESENT | PAGE_USER)) != (PAGE_PRESENT | PAGE_USER))
-            return 0;
+        ((u8 *)user_table(entry))[(address + i) & (PAGE_SIZE - 1)] = buffer[i];
+    }
+    return 1;
+}
+
+int user_copy_from(u64 root, u8 *buffer, u64 address, u64 size) {
+    if (!user_access(root, address, size, PAGE_PRESENT | PAGE_USER))
+        return 0;
+    const u64 *pt = user_pt(root);
+    for (u64 i = 0; i < size; i++) {
+        u64 entry = pt[table_index(address + i, 3)];
         buffer[i] = ((const u8 *)user_table(entry))[(address + i) & (PAGE_SIZE - 1)];
     }
     return 1;

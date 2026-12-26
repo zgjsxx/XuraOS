@@ -5,20 +5,28 @@
 
 #include "user_abi.h"
 
-struct user_process {
-    u64 root;
+/* SYS_WAIT copies these four words to the parent. Never expose kernel
+   pointers, physical addresses of page tables, or scheduler state. */
+struct wait_result {
     u64 status;
+    u64 fault;
     u64 error;
     u64 address;
+};
+
+struct user_process {
+    u64 root;
+    struct wait_result result;
     u64 preemptions;
-    unsigned fault;
 };
 
 void user_init(void);
 void user_set_kernel_stack(u64 top);
 int user_load(struct user_process *process, struct interrupt_frame *frame, u64 mode, u64 argument);
 u64 user_write(u64 root, u64 address, u64 size);
-void user_run(void);
+u64 user_spawn(u64 root, u64 address, u64 size);
+void user_run(const char *path);
 void user_selftest(void);
+void process_selftest(void);
 
 #endif

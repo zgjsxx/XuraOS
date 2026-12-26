@@ -1,6 +1,6 @@
 # XuraOS
 
-XuraOS 是一个从零开发的 x86-64 操作系统项目。当前版本 **0.6.1** 已具备基础中断、异常处理、内存管理、任务调度和 Ring 3 用户程序运行能力，可以通过 ISO 启动、安装到硬盘并独立运行。
+XuraOS 是一个从零开发的 x86-64 操作系统项目，可从 ISO 启动并安装到硬盘。当前版本 **0.9.0** 支持中断与异常处理、内存管理、任务调度和 Ring 3 用户程序，提供 XuraFS 文件系统、ELF64 加载器、交互式 Shell 和进程创建与等待。
 
 ## 当前功能
 
@@ -10,8 +10,11 @@ XuraOS 是一个从零开发的 x86-64 操作系统项目。当前版本 **0.6.1
 - 8259 PIC 中断控制器、约 100 Hz 的 PIT 定时器和 PS/2 键盘 IRQ1。
 - BIOS E820 内存地图、4 KiB 物理页分配、四级虚拟页映射及按需分配的内核堆。
 - PIT 抢占式时间片轮转、独立任务栈、任务休眠及退出回收，最多 14 个后台任务。
-- 独立用户页表、TSS 内核栈切换、8 个系统调用以及用户内存页的申请与释放。
-- 自带交互式命令行和 IDE 硬盘 PIO 驱动。
+- 独立用户页表、TSS 内核栈切换、10 个系统调用、用户内存页的申请与释放、父子进程创建和阻塞等待。
+- XuraFS 支持多级目录、文本文件、双份目录校验和持久化存储。
+- 从硬盘加载静态 ELF64 程序，提供 `hello.elf` 和 `pid.elf` 两个示例。
+- 交互式 Shell 支持目录切换、历史记录、行编辑、文本重定向和直接执行 ELF 程序。
+- IDE 硬盘 PIO 驱动。
 - ISO 内置安装程序，支持首次安装和在已有 XuraOS 的 IDE 磁盘上重装。
 - 安装后可以脱离 ISO 独立启动，并通过 `note` 保存和读取跨重启的数据。
 
@@ -29,6 +32,14 @@ XuraOS 是一个从零开发的 x86-64 操作系统项目。当前版本 **0.6.1
 
 了解第一个用户程序如何请求内核打印文字，请阅读 [用户态和系统调用入门](docs/USER.md)。
 
+了解如何用 GCC 编译并运行第一个 C 用户程序，请阅读 [用户态 C 运行环境](docs/C_RUNTIME.md)。
+
+了解目录项、扇区偏移和 ELF 如何进入用户空间，请阅读 [文件系统与 ELF 加载入门](docs/FILESYSTEM.md)。
+
+从目录切换、文件复制到直接执行程序，请阅读 [基础 Shell 入门](docs/SHELL.md)。
+
+了解父子进程、阻塞等待和退出回收，请阅读 [进程管理入门](docs/PROCESSES.md)。
+
 ## 构建
 
 准备 Python 3 和 GNU 工具链（GCC、GNU assembler、GNU linker、objcopy）。使用 x86_64-elf 交叉工具链、Linux 上的 x86-64 GCC 工具链或 Windows 上的 64 位 MinGW-w64 工具链。
@@ -45,7 +56,7 @@ python build.py --toolchain "D:\software\clion\CLion 2024.1.6\bin\mingw\bin"
 
 产物：
 
-- `build/xuraos-0.6.1-x86_64.iso` — 64 位可启动安装镜像。
+- `build/xuraos-0.9.0-x86_64.iso` — 64 位可启动安装镜像。
 - `build/xuraos-floppy.img` — 原始引导软盘镜像。
 
 ## 在 QEMU 中安装
@@ -54,7 +65,7 @@ python build.py --toolchain "D:\software\clion\CLion 2024.1.6\bin\mingw\bin"
 
 ```powershell
 qemu-img create -f raw build/xuraos-disk.img 64M
-qemu-system-x86_64 -machine pc -cpu qemu64 -m 32M -drive "file=build/xuraos-disk.img,format=raw,if=ide,index=0" -cdrom build/xuraos-0.6.1-x86_64.iso -boot d
+qemu-system-x86_64 -machine pc -cpu qemu64 -m 32M -drive "file=build/xuraos-disk.img,format=raw,if=ide,index=0" -cdrom build/xuraos-0.9.0-x86_64.iso -boot d
 ```
 
 进入 XuraOS 命令行后，输入：
@@ -81,12 +92,12 @@ qemu-system-x86_64 -machine pc -cpu qemu64 -m 32M -drive "file=build/xuraos-disk
 ```text
 xura> install
 XuraOS detected on primary IDE disk, 64 MiB.
-Replace sectors 0-64 with this ISO. Keep the note at sector 65.
+Replace sectors 0-64 and 128-190. Keep the note at sector 65.
 Type REINSTALL to continue: REINSTALL
 Reinstallation complete. Detach the ISO and boot the IDE disk.
 ```
 
-输入大写 `REINSTALL` 后，安装程序用当前 ISO 中的系统覆盖 LBA 0–64，保留 LBA 65 的 `note` 和其后的扇区。输入其他内容会取消重装。完成后关机并断开光盘，再从原硬盘启动，用 `version` 和 `note` 检查结果。
+输入大写 `REINSTALL` 后，安装程序用当前 ISO 中的系统覆盖 LBA 0–64 和 128–190，保留 LBA 65 的 `note`、旧数据区 66–127 和文件系统。升级旧版时，若扩展区 128–190 已有数据，安装会拒绝写入。首次从硬盘启动时，仅在 LBA 256–497 完全空白时初始化 XuraFS。输入其他内容会取消重装。完成后关机并断开光盘，再从原硬盘启动，用 `version` 和 `note` 检查结果。
 
 重装前会校验两个引导阶段。若运行时出现写入错误，安装程序会尝试从内存备份恢复原系统。重装期间请保持虚拟机运行，关机或断电会丢失内存备份。
 
@@ -118,7 +129,18 @@ Reinstallation complete. Detach the ISO and boot the IDE disk.
 | `tasks` | 查看任务状态、CPU 时间和切换次数 |
 | `spawn` | 启动后台演示任务 |
 | `tasktest` | 测试抢占、休眠、任务退出与资源回收 |
-| `run` | 运行内置 Ring 3 程序 |
+| `history` | 查看最近 8 条命令 |
+| `pwd` | 显示当前目录 |
+| `cd [path]` | 切换目录，省略路径时回到根目录 |
+| `ls [path]` | 列出目录，默认当前目录 |
+| `cp source target` | 复制文件，支持 ELF 程序 |
+| `echo text > a.txt` | 创建或覆盖文件，使用 `>>` 追加 |
+| `mkdir path` | 创建目录 |
+| `write path text` | 创建或覆盖文本文件 |
+| `cat path` | 查看文本 |
+| `rm path` | 删除文件或空目录 |
+| `run [path]` | 运行 ELF64 程序，默认 `/hello.elf` |
+| `./pid.elf` | 直接运行当前目录的程序 |
 | `usertest` | 测试地址隔离、系统调用、用户页和进程回收 |
 | `break` | 测试可以正常返回的断点异常 |
 | `fault divide` | 测试除零异常，系统输出诊断并停机 |
@@ -135,10 +157,15 @@ python tests/interrupts.py
 python tests/memory.py --ram 32 128 256 2048 4096 6144
 python tests/tasks.py
 python tests/user.py
+python tests/processes.py
+python tests/filesystem.py
+python tests/shell.py
 ```
 
-自动化验证会创建临时空白虚拟硬盘，检查 ISO 启动、安装、重装、保留备注及硬盘独立启动、数据持久化、关机、非空目标区域保护、定时器与实际虚拟键盘中断、断点返回及异常停机诊断。内存测试覆盖 32 MiB 至 6 GiB，验证实际读写、页表回收以及重复分配和释放。任务测试验证抢占、休眠、寄存器恢复、后台任务与 Shell 并发以及栈回收。用户态测试验证两个用户进程的隔离、系统调用、用户页分配和异常退出后的资源回收。
+自动化验证会创建临时空白虚拟硬盘，检查 ISO 启动、安装、重装、保留备注及硬盘独立启动、数据持久化、关机、非空目标区域保护、定时器与实际虚拟键盘中断、断点返回及异常停机诊断。内存测试覆盖 32 MiB 至 6 GiB，验证实际读写、页表回收以及重复分配和释放。任务测试验证抢占、休眠、寄存器恢复、后台任务与 Shell 并发以及栈回收。用户态测试验证两个用户进程的隔离、系统调用、用户页分配和异常退出后的资源回收。Shell 测试覆盖串口与 PS/2 键盘编辑、历史记录、相对路径、重定向及程序执行。
 
 ## 开发方向
 
-目前内核在单核 x86-64 长模式下运行，启动后根据 E820 扩展恒等映射，物理地址管理上限为 64 GiB，内核堆最大为 64 MiB。PS/2 键盘和 PIT 使用中断，串口和 IDE 磁盘继续采用轮询方式。ISO 支持 64 位 CPU 的传统 BIOS 启动，已在 QEMU 和 VMware Workstation 的 IDE 虚拟磁盘环境中验证。当前用户程序由内核加载，独立地址空间中最多可动态申请 16 个 4 KiB 页。下一阶段优先实现文件系统和 ELF 程序加载，随后推进现代设备驱动、网络和图形界面。
+下一阶段先完善进程生命周期、阻塞等待和事件唤醒，支持用户进程启动并等待子进程。开发顺序、接口和验收条件见 [后续开发路线](docs/ROADMAP.md)。
+
+目前内核在单核 x86-64 长模式下运行，启动后根据 E820 扩展恒等映射，物理地址管理上限为 64 GiB，内核堆最大为 64 MiB。PS/2 键盘和 PIT 使用中断，串口和 IDE 磁盘继续采用轮询方式。ISO 支持 64 位 CPU 的传统 BIOS 启动，已在 QEMU 和 VMware Workstation 的 IDE 虚拟磁盘环境中验证。当前用户程序由内核加载，独立地址空间中最多可动态申请 16 个 4 KiB 页。当前文件系统支持 15 个目录项和每文件最多 4 KiB。
