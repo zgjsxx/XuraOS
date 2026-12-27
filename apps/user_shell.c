@@ -226,7 +226,17 @@ static void run_pipeline(char *command) {
         _exit(127);
     }
     close(descriptors[0]); close(descriptors[1]);
-    syscall1(SYS_YIELD, 0);
+    struct user_wait_result result;
+    int first_done = first < 0, second_done = second < 0;
+    unsigned attempts = 0;
+    while ((!first_done || !second_done) && attempts++ < 10000) {
+        if (!first_done && waitpid_poll(first, &result) >= 0)
+            first_done = 1;
+        if (!second_done && waitpid_poll(second, &result) >= 0)
+            second_done = 1;
+        if (!first_done || !second_done)
+            syscall1(SYS_YIELD, 0);
+    }
 }
 
 int main(void) {
