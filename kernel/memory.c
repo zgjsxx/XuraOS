@@ -424,6 +424,54 @@ failed:
     return 0;
 }
 
+static u64 *user_table(u64 entry);
+static u64 *user_pt(u64 root);
+
+u64 user_space_clone(u64 source_root) {
+    u64 frames[4];
+    unsigned count = 0;
+    while (count < 4) {
+        u64 page = pmm_alloc_page();
+        if (!page)
+            goto failed_tables;
+        frames[count++] = page;
+        clear_page((u64 *)page);
+    }
+    u64 *source_pt = user_pt(source_root);
+    u64 *root = (u64 *)frames[0];
+    u64 *pdpt = (u64 *)frames[1];
+    u64 *pd = (u64 *)frames[2];
+    u64 *pt = (u64 *)frames[3];
+    u64 flags = PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER;
+    root[0] = *(const u64 *)PML4_ADDRESS;
+    root[1] = frames[1] | flags;
+    pdpt[0] = frames[2] | flags;
+    pd[0] = frames[3] | flags;
+    for (unsigned index = 0; index < 4 + USER_HEAP_PAGES; index++) {
+        if (!(source_pt[index] & PAGE_PRESENT))
+            continue;
+        u64 page = pmm_alloc_page();
+        if (!page)
+            goto failed_pages;
+        clear_page((u64 *)page);
+        for (unsigned byte = 0; byte < PAGE_SIZE; byte++)
+            ((u8 *)page)[byte] = ((const u8 *)user_table(source_pt[index]))[byte];
+        pt[index] = page | (source_pt[index] & ~PAGE_ADDRESS_MASK);
+    }
+    return frames[0];
+failed_pages:
+    for (unsigned index = 0; index < 4 + USER_HEAP_PAGES; index++)
+        if (pt[index] & PAGE_PRESENT)
+            pmm_free_page((u64)user_table(pt[index]));
+    for (unsigned index = 0; index < count; index++)
+        pmm_free_page(frames[index]);
+    return 0;
+failed_tables:
+    while (count)
+        pmm_free_page(frames[--count]);
+    return 0;
+}
+
 static u64 *user_table(u64 entry) {
     return (u64 *)(entry & PAGE_ADDRESS_MASK);
 }

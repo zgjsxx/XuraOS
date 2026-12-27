@@ -30,6 +30,7 @@ int vmm_translate(u64 virtual_address, u64 *physical_address);
 void user_space_init(void);
 int user_nx_enabled(void);
 u64 user_space_create(const struct executable *image);
+u64 user_space_clone(u64 root);
 void user_space_destroy(u64 root);
 u64 user_alloc_page(u64 root);
 int user_free_page(u64 root, u64 address);

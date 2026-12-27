@@ -46,6 +46,11 @@ static u64 context_switches;
 static int initialized;
 static u8 descriptor_buffer[FILE_READ_CHUNK];
 static char descriptor_path[SPAWN_PATH_MAX + 1];
+static void reap_exited(void);
+static u64 stack_base(unsigned slot);
+static void release_stack(unsigned slot, unsigned pages);
+static int allocate_stack(unsigned slot);
+static void initialize_frame(struct task *task, u64 stack_top);
 
 static void initialize_descriptors(struct task *task) {
     task->files = kmalloc(sizeof(struct file_handle) * FILE_DESCRIPTOR_COUNT);
@@ -54,6 +59,44 @@ static void initialize_descriptors(struct task *task) {
     for (unsigned i = 0; i < FILE_DESCRIPTOR_COUNT; i++)
         task->files[i] = (struct file_handle){0};
     task->files[0].used = task->files[1].used = task->files[2].used = 1;
+}
+
+static u64 fork_current(struct interrupt_frame *parent_frame) {
+    u64 flags = irq_save();
+    reap_exited();
+    for (unsigned slot = 1; slot < IDLE_SLOT; slot++) {
+        struct task *child = &tasks[slot];
+        if (child->state != UNUSED)
+            continue;
+        if (!allocate_stack(slot))
+            break;
+        u64 root = user_space_clone(tasks[current].process.root);
+        if (!root) {
+            release_stack(slot, STACK_PAGES);
+            break;
+        }
+        *child = (struct task){.id = next_id++, .name = "user-child", .state = READY,
+                               .parent_id = tasks[current].id};
+        child->process = tasks[current].process;
+        child->process.root = root;
+        child->files = kmalloc(sizeof(struct file_handle) * FILE_DESCRIPTOR_COUNT);
+        if (!child->files) {
+            user_space_destroy(root);
+            release_stack(slot, STACK_PAGES);
+            *child = (struct task){0};
+            break;
+        }
+        for (unsigned fd = 0; fd < FILE_DESCRIPTOR_COUNT; fd++)
+            child->files[fd] = tasks[current].files[fd];
+        initialize_frame(child, stack_base(slot) + STACK_SIZE);
+        *child->frame = *parent_frame;
+        child->frame->rax = 0;
+        u64 id = child->id;
+        irq_restore(flags);
+        return id;
+    }
+    irq_restore(flags);
+    return (u64)-1;
 }
 
 static u64 stack_base(unsigned slot) {
@@ -409,6 +452,9 @@ struct interrupt_frame *task_user_interrupt(struct interrupt_frame *frame) {
         return frame;
     case SYS_EXEC:
         frame->rax = user_spawn(process->root, frame->rdi, frame->rsi);
+        return frame;
+    case SYS_FORK:
+        frame->rax = fork_current(frame);
         return frame;
     case SYS_WAIT: {
         struct user_process child;

@@ -76,6 +76,10 @@ long long waitpid(long long pid, void *result) {
     return wait_process(pid, result);
 }
 
+long long fork(void) {
+    return syscall1(SYS_FORK, 0);
+}
+
 int open(const char *path, int flags) {
     (void)flags;
     return (int)syscall2(SYS_OPEN, (long long)(unsigned long long)path,
