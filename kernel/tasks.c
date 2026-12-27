@@ -333,6 +333,22 @@ int task_wait_user(u64 id, struct user_process *result) {
     return 1;
 }
 
+int task_wait_user_poll(u64 id, struct user_process *result) {
+    u64 flags = irq_save();
+    struct task *parent = &tasks[current];
+    struct task *child = find_task(id);
+    if (!child || child->parent_id != parent->id ||
+        (child->state != EXITED && child->state != ZOMBIE)) {
+        irq_restore(flags);
+        return 0;
+    }
+    reap_exited();
+    *result = child->process;
+    *child = (struct task){0};
+    irq_restore(flags);
+    return 1;
+}
+
 static void finish_process(struct task *task) {
     release_task_descriptors(task);
     /* Orphans belong to the kernel. Their exit records need no waiter. */
@@ -533,6 +549,15 @@ struct interrupt_frame *task_user_interrupt(struct interrupt_frame *frame) {
         frame->rax = (u64)open_file(task, process, frame->rdi, frame->rsi);
         return frame;
     case SYS_READ:
+        if (task->files && frame->rdi < FILE_DESCRIPTOR_COUNT &&
+            task->files[frame->rdi].used &&
+            task->files[frame->rdi].kind == DESCRIPTOR_PIPE_READ &&
+            !pipes[task->files[frame->rdi].pipe_id].count &&
+            pipes[task->files[frame->rdi].pipe_id].writers) {
+            task->state = BLOCKED;
+            task->waiting_for = PIPE_WAIT_BASE + task->files[frame->rdi].pipe_id;
+            return schedule(frame);
+        }
         frame->rax = read_file(task, process, frame->rdi, frame->rsi, frame->rdx);
         return frame;
     case SYS_FD_WRITE:
@@ -544,6 +569,11 @@ struct interrupt_frame *task_user_interrupt(struct interrupt_frame *frame) {
                    user_copy_from(process->root, descriptor_buffer, frame->rsi, frame->rdx) &&
                    task->files[frame->rdi].kind == DESCRIPTOR_PIPE_WRITE) {
             struct pipe_buffer *pipe = &pipes[task->files[frame->rdi].pipe_id];
+            if (pipe->count == FILE_READ_CHUNK) {
+                task->state = BLOCKED;
+                task->waiting_for = PIPE_WAIT_BASE + task->files[frame->rdi].pipe_id;
+                return schedule(frame);
+            }
             unsigned available = FILE_READ_CHUNK - pipe->count;
             unsigned count = available < frame->rdx ? available : (unsigned)frame->rdx;
             for (unsigned i = 0; i < count; i++) {
@@ -669,6 +699,15 @@ struct interrupt_frame *task_user_interrupt(struct interrupt_frame *frame) {
         frame->rax = (u64)-1;
         if (user_writable(process->root, frame->rsi, sizeof(child.result)) &&
             task_wait_user(frame->rdi, &child) &&
+            user_copy_to(process->root, frame->rsi, (const u8 *)&child.result, sizeof(child.result)))
+            frame->rax = frame->rdi;
+        return frame;
+    }
+    case SYS_WAIT_POLL: {
+        struct user_process child;
+        frame->rax = (u64)-1;
+        if (user_writable(process->root, frame->rsi, sizeof(child.result)) &&
+            task_wait_user_poll(frame->rdi, &child) &&
             user_copy_to(process->root, frame->rsi, (const u8 *)&child.result, sizeof(child.result)))
             frame->rax = frame->rdi;
         return frame;

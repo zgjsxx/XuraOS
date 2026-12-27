@@ -82,6 +82,10 @@ long long waitpid(long long pid, void *result) {
     return wait_process(pid, result);
 }
 
+long long waitpid_poll(long long pid, void *result) {
+    return syscall2(SYS_WAIT_POLL, pid, (long long)(unsigned long long)result);
+}
+
 long long fork(void) {
     return syscall1(SYS_FORK, 0);
 }
