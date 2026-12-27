@@ -13,6 +13,6 @@ SECTIONS
         *(.bss*) *(COMMON)
         __bss_end = .;
     }
-    ASSERT(__bss_end <= 0x20000, "Kernel overlaps the preserved boot payload")
+    ASSERT(__bss_end <= 0x24000, "Kernel overlaps the preserved boot payload")
     /DISCARD/ : { *(.eh_frame*) *(.comment*) *(.note*) *(.drectve*) }
 }

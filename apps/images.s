@@ -3,7 +3,8 @@
  .global c_hello_elf, c_hello_elf_end, c_file_elf, c_file_elf_end
  .global c_message_txt, c_message_txt_end, c_large_elf, c_large_elf_end
  .global user_shell_elf, user_shell_elf_end
- .global c_args_elf, c_args_elf_end, c_exec_args_elf, c_exec_args_elf_end, c_pipe_elf, c_pipe_elf_end
+ .global c_args_elf, c_args_elf_end, c_exec_args_elf, c_exec_args_elf_end
+ .global c_pipe_producer_elf, c_pipe_producer_elf_end, c_pipe_consumer_elf, c_pipe_consumer_elf_end
 hello_elf:
     .incbin "hello.elf"
 hello_elf_end:
@@ -35,6 +36,9 @@ c_args_elf_end:
 c_exec_args_elf:
     .incbin "c_exec_args.elf"
 c_exec_args_elf_end:
-c_pipe_elf:
-    .incbin "c_pipe.elf"
-c_pipe_elf_end:
+c_pipe_producer_elf:
+    .incbin "c_pipe_producer.elf"
+c_pipe_producer_elf_end:
+c_pipe_consumer_elf:
+    .incbin "c_pipe_consumer.elf"
+c_pipe_consumer_elf_end:

@@ -202,6 +202,33 @@ static void run_redirected(char *command) {
     waitpid(child, &result);
 }
 
+static void run_pipeline(char *command) {
+    char *separator = command;
+    while (*separator && !(separator[0] == ' ' && separator[1] == '|' && separator[2] == ' '))
+        separator++;
+    if (!*separator || !starts(separator + 3, "run ")) { puts("Invalid pipeline."); return; }
+    *separator = 0;
+    char *right = separator + 7;
+    int descriptors[2];
+    if (pipe(descriptors) < 0) { puts("Unable to create pipe."); return; }
+    long long first = fork();
+    if (first == 0) {
+        dup2(descriptors[1], 1); close(descriptors[0]); close(descriptors[1]);
+        if (exec(command) < 0)
+            _exit(127);
+        _exit(127);
+    }
+    long long second = fork();
+    if (second == 0) {
+        dup2(descriptors[0], 0); close(descriptors[0]); close(descriptors[1]);
+        if (exec(right) < 0)
+            _exit(127);
+        _exit(127);
+    }
+    close(descriptors[0]); close(descriptors[1]);
+    syscall1(SYS_YIELD, 0);
+}
+
 int main(void) {
     char line[256];
     for (;;) {
@@ -217,10 +244,12 @@ int main(void) {
         } else if (equal(line, "exit")) {
             return 0;
         } else if (starts(line, "run ")) {
-            if (line[4] && line[4] != ' ' && line[4] != '\t')
-                run_redirected(line + 4);
-            else
-                run_program(line + 4);
+            char *pipeline = line + 4;
+            if (pipeline[0] && pipeline[0] != ' ' && pipeline[0] != '\t') {
+                char *mark = pipeline;
+                while (*mark && *mark != '|') mark++;
+                if (*mark) run_pipeline(pipeline); else run_redirected(pipeline);
+            } else run_program(pipeline);
         } else if (!command(line)) {
             puts("Unknown command. Type 'help'.");
         }
