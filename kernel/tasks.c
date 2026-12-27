@@ -3,6 +3,7 @@
 #include "console.h"
 #include "fs.h"
 #include "disk.h"
+#include "shell.h"
 
 #define TASK_COUNT (TASK_MAX_BACKGROUND + 2u)
 #define STACK_PAGES 4u
@@ -375,6 +376,22 @@ struct interrupt_frame *task_user_interrupt(struct interrupt_frame *frame) {
             frame->rax = (u64)-1;
         }
         return frame;
+    case SYS_KEY:
+        frame->rax = (u64)console_key();
+        return frame;
+    case SYS_COMMAND: {
+        char line[SHELL_LINE_SIZE];
+        frame->rax = (u64)-1;
+        if (frame->rsi < SHELL_LINE_SIZE &&
+            user_copy_from(process->root, (u8 *)line, frame->rdi, frame->rsi)) {
+            line[frame->rsi] = 0;
+            if (disk_try_lock()) {
+                frame->rax = fs_command(line) ? 1 : 0;
+                disk_unlock();
+            }
+        }
+        return frame;
+    }
     case SYS_SPAWN:
         frame->rax = user_spawn(process->root, frame->rdi, frame->rsi);
         return frame;

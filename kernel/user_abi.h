@@ -22,6 +22,8 @@
 #define SYS_FD_WRITE 13
 #define SYS_CLOSE 14
 #define SYS_SEEK 15
+#define SYS_KEY 16
+#define SYS_COMMAND 17
 #define WAIT_NO_FAULT 0xffffffffffffffff
 #define SPAWN_PATH_MAX 255
 

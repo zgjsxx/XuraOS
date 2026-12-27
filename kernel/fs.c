@@ -34,6 +34,7 @@ extern const u8 hello_elf[], hello_elf_end[], pid_elf[], pid_elf_end[];
 extern const u8 parent_elf[], parent_elf_end[], c_hello_elf[], c_hello_elf_end[];
 extern const u8 c_file_elf[], c_file_elf_end[], c_message_txt[], c_message_txt_end[];
 extern const u8 c_large_elf[], c_large_elf_end[];
+extern const u8 user_shell_elf[], user_shell_elf_end[];
 static struct directory directory;
 static int live, mounted;
 static unsigned active, cwd;
@@ -42,7 +43,7 @@ static const struct directory initial_directory = {.magic = MAGIC, .entries = {
     {.name = "hello.elf", .kind = FILE_KIND}, {.name = "pid.elf", .kind = FILE_KIND},
     {.name = "parent.elf", .kind = FILE_KIND}, {.name = "c_hello.elf", .kind = FILE_KIND},
     {.name = "c_file.elf", .kind = FILE_KIND}, {.name = "c_message.txt", .kind = FILE_KIND},
-    {.name = "c_large.elf", .kind = FILE_KIND}
+    {.name = "c_large.elf", .kind = FILE_KIND}, {.name = "shell.elf", .kind = FILE_KIND}
 }};
 
 static int valid_name(const char *name) {
@@ -149,6 +150,7 @@ static int initialize(void) {
            store(&initial, 4, c_file_elf, (unsigned)((u64)c_file_elf_end - (u64)c_file_elf)) &&
            store(&initial, 5, c_message_txt, (unsigned)((u64)c_message_txt_end - (u64)c_message_txt)) &&
            store(&initial, 6, c_large_elf, (unsigned)((u64)c_large_elf_end - (u64)c_large_elf)) &&
+           store(&initial, 7, user_shell_elf, (unsigned)((u64)user_shell_elf_end - (u64)user_shell_elf)) &&
            commit(&initial) && commit(&initial);
 }
 
@@ -252,10 +254,12 @@ static int read_id(unsigned id, u8 *buffer, int report) {
     if (live) {
         const u8 *start = id == 1 ? hello_elf : id == 2 ? pid_elf :
                           id == 3 ? parent_elf : id == 4 ? c_hello_elf :
-                          id == 5 ? c_file_elf : id == 6 ? c_message_txt : c_large_elf;
+                          id == 5 ? c_file_elf : id == 6 ? c_message_txt :
+                          id == 7 ? c_large_elf : user_shell_elf;
         const u8 *end = id == 1 ? hello_elf_end : id == 2 ? pid_elf_end :
                         id == 3 ? parent_elf_end : id == 4 ? c_hello_elf_end :
-                        id == 5 ? c_file_elf_end : id == 6 ? c_message_txt_end : c_large_elf_end;
+                        id == 5 ? c_file_elf_end : id == 6 ? c_message_txt_end :
+                        id == 7 ? c_large_elf_end : user_shell_elf_end;
         unsigned size = (unsigned)((u64)end - (u64)start);
         for (unsigned i = 0; i < size; i++)
             buffer[i] = start[i];

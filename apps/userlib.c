@@ -47,6 +47,22 @@ int puts(const char *text) {
     return write(text, length) == (long)length && write("\n", 1) == 1 ? 0 : -1;
 }
 
+int key(void) {
+    return (int)syscall1(SYS_KEY, 0);
+}
+
+int command(char *line) {
+    return (int)syscall2(SYS_COMMAND, (long long)(unsigned long long)line, strlen(line));
+}
+
+long long spawn(const char *path) {
+    return syscall2(SYS_SPAWN, (long long)(unsigned long long)path, strlen(path));
+}
+
+long long wait_process(long long pid, void *result) {
+    return syscall2(SYS_WAIT, pid, (long long)(unsigned long long)result);
+}
+
 int open(const char *path, int flags) {
     (void)flags;
     return (int)syscall2(SYS_OPEN, (long long)(unsigned long long)path,

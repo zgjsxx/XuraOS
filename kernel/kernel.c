@@ -161,6 +161,7 @@ static int starts_with(const char *text, const char *prefix) {
     return 1;
 }
 
+static char *shell_command(char *line) __attribute__((unused));
 static char *shell_command(char *line) {
     while (*line == ' ')
         line++;
@@ -395,6 +396,7 @@ done:
     kfree(backup);
 }
 
+static void install(void) __attribute__((unused));
 static void install(void) {
     const u8 *payload = (const u8 *)0x20000;
     u8 sector[512];
@@ -457,6 +459,7 @@ static void install(void) {
     print("Installation complete. Detach the ISO and boot the IDE disk.\n");
 }
 
+static void note(const char *value) __attribute__((unused));
 static void note(const char *value) {
     u8 sector[512];
     if (boot_drive != 0x80 || ata_identify() <= NOTE_SECTOR ||
@@ -483,6 +486,7 @@ static void note(const char *value) {
     }
 }
 
+static void help(void) __attribute__((unused));
 static void help(void) {
     print("help  version  clear  history  pwd  cd [path]  ls [path]\n");
     print("echo <text>     Print text, or use > and >> to write files\n");
@@ -514,7 +518,6 @@ static void help(void) {
 }
 
 void kernel_main(u32 drive) {
-    char input[SHELL_LINE_SIZE];
     boot_drive = drive;
     serial_init();
     clear();
@@ -534,6 +537,12 @@ void kernel_main(u32 drive) {
     print("User mode ready: Ring 3 and int 0x81\n");
     fs_mount(drive);
     print("Type 'help' for commands.\n\n");
+    user_run("/shell.elf");
+    print("User Shell exited. System halted.\n");
+    for (;;)
+        __asm__ volatile ("cli; hlt");
+    /* The old Ring 0 shell loop remains below for reference during migration. */
+    /*
     for (;;) {
         fs_prompt();
         shell_read(input);
@@ -640,4 +649,5 @@ void kernel_main(u32 drive) {
             disk_unlock();
         }
     }
+    */
 }

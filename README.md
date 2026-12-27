@@ -45,6 +45,8 @@ XuraOS 是一个从零开发的 x86-64 操作系统项目，可从 ISO 启动并
 
 了解父子进程、阻塞等待和退出回收，请阅读 [进程管理入门](docs/PROCESSES.md)。
 
+了解启动后的命令循环如何在 Ring 3 运行，请阅读 [用户态 Shell](docs/USER_SHELL.md)。
+
 ## 构建
 
 准备 Python 3 和 GNU 工具链（GCC、GNU assembler、GNU linker、objcopy）。使用 x86_64-elf 交叉工具链、Linux 上的 x86-64 GCC 工具链或 Windows 上的 64 位 MinGW-w64 工具链。

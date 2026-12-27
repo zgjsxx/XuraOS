@@ -154,10 +154,10 @@ def build_apps(tools):
         "-mgeneral-regs-only", "-nostdinc", "-Os", "-Wall", "-Wextra", "-Werror",
     ]
     run(tools["gcc"], "-m64", "-c", ROOT / "apps/crt0.S", "-o", "crt0.o")
-    for source in ("userlib", "c_hello", "c_file", "c_large"):
+    for source in ("userlib", "c_hello", "c_file", "c_large", "user_shell"):
         run(tools["gcc"], *user_c_options, "-c", ROOT / f"apps/{source}.c",
             "-o", f"{source}.o")
-    for name in ("c_hello", "c_file", "c_large"):
+    for name in ("c_hello", "c_file", "c_large", "user_shell"):
         run(tools["ld"], "-m", "i386pep", "--image-base", "0", "--disable-reloc-section",
             "--section-alignment", "16", "--file-alignment", "16", "-T", ROOT / "apps/user.ld",
             "-o", f"{name}.linked", "crt0.o", "userlib.o", f"{name}.o")
