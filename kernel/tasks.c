@@ -16,7 +16,7 @@
 #define PIPE_COUNT 4u
 
 enum descriptor_kind { DESCRIPTOR_FILE, DESCRIPTOR_PIPE_READ, DESCRIPTOR_PIPE_WRITE };
-struct pipe_buffer { int used; unsigned read, write, count; u8 data[FILE_READ_CHUNK]; };
+struct pipe_buffer { int used; unsigned read, write, count, readers, writers; u8 data[FILE_READ_CHUNK]; };
 
 struct file_handle {
     int used;
@@ -53,6 +53,7 @@ static int initialized;
 static u8 descriptor_buffer[FILE_READ_CHUNK];
 static char descriptor_path[64];
 static struct pipe_buffer *pipes;
+#define PIPE_WAIT_BASE 0x8000000000000000ull
 static void reap_exited(void);
 static u64 stack_base(unsigned slot);
 static void release_stack(unsigned slot, unsigned pages);
@@ -66,6 +67,31 @@ static void initialize_descriptors(struct task *task) {
     for (unsigned i = 0; i < FILE_DESCRIPTOR_COUNT; i++)
         task->files[i] = (struct file_handle){0};
     task->files[0].used = task->files[1].used = task->files[2].used = 1;
+}
+
+static void pipe_wake(unsigned id) {
+    for (unsigned slot = 1; slot < IDLE_SLOT; slot++)
+        if (tasks[slot].state == BLOCKED && tasks[slot].waiting_for == PIPE_WAIT_BASE + id)
+            tasks[slot].state = READY;
+}
+
+static void release_descriptor(struct file_handle *file) {
+    if (!file->used)
+        return;
+    if (file->kind == DESCRIPTOR_PIPE_READ && pipes[file->pipe_id].readers)
+        pipes[file->pipe_id].readers--;
+    if (file->kind == DESCRIPTOR_PIPE_WRITE && pipes[file->pipe_id].writers) {
+        pipes[file->pipe_id].writers--;
+        pipe_wake(file->pipe_id);
+    }
+    file->used = 0;
+}
+
+static void release_task_descriptors(struct task *task) {
+    if (!task->files)
+        return;
+    for (unsigned fd = 0; fd < FILE_DESCRIPTOR_COUNT; fd++)
+        release_descriptor(&task->files[fd]);
 }
 
 static u64 fork_current(struct interrupt_frame *parent_frame) {
@@ -95,6 +121,12 @@ static u64 fork_current(struct interrupt_frame *parent_frame) {
         }
         for (unsigned fd = 0; fd < FILE_DESCRIPTOR_COUNT; fd++)
             child->files[fd] = tasks[current].files[fd];
+        for (unsigned fd = 0; fd < FILE_DESCRIPTOR_COUNT; fd++) {
+            if (child->files[fd].kind == DESCRIPTOR_PIPE_READ)
+                pipes[child->files[fd].pipe_id].readers++;
+            if (child->files[fd].kind == DESCRIPTOR_PIPE_WRITE)
+                pipes[child->files[fd].pipe_id].writers++;
+        }
         initialize_frame(child, stack_base(slot) + STACK_SIZE);
         *child->frame = *parent_frame;
         child->frame->rax = 0;
@@ -302,6 +334,7 @@ int task_wait_user(u64 id, struct user_process *result) {
 }
 
 static void finish_process(struct task *task) {
+    release_task_descriptors(task);
     /* Orphans belong to the kernel. Their exit records need no waiter. */
     for (unsigned slot = 1; slot < IDLE_SLOT; slot++) {
         if (tasks[slot].parent_id == task->id)
@@ -414,7 +447,7 @@ static int create_pipe(struct task *task, struct user_process *process, u64 addr
     int read_fd = -1, write_fd = -1;
     for (unsigned i = 0; i < PIPE_COUNT; i++) {
         if (!pipes[i].used) {
-            pipes[i] = (struct pipe_buffer){.used = 1};
+            pipes[i] = (struct pipe_buffer){.used = 1, .readers = 1, .writers = 1};
             read_fd = allocate_fd(task, DESCRIPTOR_PIPE_READ, i);
             write_fd = allocate_fd(task, DESCRIPTOR_PIPE_WRITE, i);
             if (read_fd >= 0 && write_fd >= 0) {
@@ -451,12 +484,15 @@ static u64 read_file(struct task *task, struct user_process *process,
         return (u64)-1;
     if (task->files[fd].kind == DESCRIPTOR_PIPE_READ) {
         struct pipe_buffer *pipe = &pipes[task->files[fd].pipe_id];
+        if (!pipe->count)
+            return pipe->writers ? 0 : 0;
         unsigned count = pipe->count < size ? pipe->count : (unsigned)size;
         for (unsigned i = 0; i < count; i++) {
             descriptor_buffer[i] = pipe->data[pipe->read];
             pipe->read = (pipe->read + 1) % FILE_READ_CHUNK;
         }
         pipe->count -= count;
+        pipe_wake(task->files[fd].pipe_id);
         if (!user_copy_to(process->root, address, descriptor_buffer, count))
             return (u64)-1;
         return count;
@@ -536,7 +572,7 @@ struct interrupt_frame *task_user_interrupt(struct interrupt_frame *frame) {
     case SYS_CLOSE:
         if (frame->rdi >= 3 && frame->rdi < FILE_DESCRIPTOR_COUNT &&
             task->files[frame->rdi].used) {
-            task->files[frame->rdi].used = 0;
+            release_descriptor(&task->files[frame->rdi]);
             frame->rax = 0;
         } else {
             frame->rax = (u64)-1;
@@ -558,8 +594,17 @@ struct interrupt_frame *task_user_interrupt(struct interrupt_frame *frame) {
         if (task->files && frame->rdi < FILE_DESCRIPTOR_COUNT &&
             task->files[frame->rdi].used &&
             frame->rsi < FILE_DESCRIPTOR_COUNT) {
+            if (frame->rdi == frame->rsi) {
+                frame->rax = frame->rsi;
+                return frame;
+            }
+            release_descriptor(&task->files[frame->rsi]);
             task->files[frame->rsi] = task->files[frame->rdi];
             task->files[frame->rsi].used = 1;
+            if (task->files[frame->rsi].kind == DESCRIPTOR_PIPE_READ)
+                pipes[task->files[frame->rsi].pipe_id].readers++;
+            if (task->files[frame->rsi].kind == DESCRIPTOR_PIPE_WRITE)
+                pipes[task->files[frame->rsi].pipe_id].writers++;
             frame->rax = frame->rsi;
         } else {
             frame->rax = (u64)-1;
