@@ -171,6 +171,10 @@ int main(void) {
             continue;
         if (equal(line, "help")) {
             help();
+        } else if (equal(line, "version")) {
+            puts("XuraOS 0.12.0 (x86-64 long mode)");
+        } else if (starts(line, "echo ")) {
+            puts(line + 5);
         } else if (equal(line, "exit")) {
             return 0;
         } else if (starts(line, "run ")) {
