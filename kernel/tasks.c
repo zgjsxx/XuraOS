@@ -299,8 +299,20 @@ static int open_file(struct task *task, struct user_process *process,
 
 static u64 read_file(struct task *task, struct user_process *process,
                      u64 fd, u64 address, u64 size) {
-    if (!task->files || fd >= FILE_DESCRIPTOR_COUNT || fd < 3 || !task->files[fd].used ||
+    if (!task->files || fd >= FILE_DESCRIPTOR_COUNT || !task->files[fd].used ||
         !size || size > FILE_READ_CHUNK)
+        return (u64)-1;
+    if (fd == 0) {
+        if (size < sizeof(u64))
+            return (u64)-1;
+        int input = console_key();
+        if (!input)
+            return 0;
+        u64 value = (u64)(unsigned)input;
+        return user_copy_to(process->root, address, (const u8 *)&value, sizeof(value))
+                   ? sizeof(value) : (u64)-1;
+    }
+    if (fd < 3)
         return (u64)-1;
     if (!disk_try_lock())
         return (u64)-1;

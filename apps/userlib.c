@@ -48,7 +48,8 @@ int puts(const char *text) {
 }
 
 int key(void) {
-    return (int)syscall1(SYS_KEY, 0);
+    usize value = 0;
+    return read(0, &value, sizeof(value)) == (long long)sizeof(value) ? (int)value : 0;
 }
 
 int command(char *line) {
