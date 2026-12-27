@@ -119,6 +119,34 @@ u64 user_spawn(u64 root, u64 address, u64 size) {
     return id ? id : (u64)-1;
 }
 
+int user_exec(struct user_process *process, struct interrupt_frame *frame, const char *path) {
+    static u8 *file;
+    if (!file)
+        file = kmalloc(FS_FILE_SIZE);
+    if (!file || !disk_try_lock())
+        return 0;
+    int size = fs_read(path, file, 0);
+    struct executable image;
+    u64 root = 0;
+    if (size >= 0 && elf_parse(file, (u64)size, &image))
+        root = user_space_create(&image);
+    if (!root) {
+        disk_unlock();
+        return 0;
+    }
+    u64 old_root = process->root;
+    process->root = root;
+    frame->cs = USER_CS;
+    frame->ss = USER_SS;
+    frame->rip = image.entry;
+    frame->rsp = USER_STACK_TOP - 8;
+    frame->rdi = USER_ELF;
+    frame->rsi = 0;
+    user_space_destroy(old_root);
+    disk_unlock();
+    return 1;
+}
+
 void user_run(const char *path) {
     struct user_process process;
     u64 id = load_program(path, 1);

@@ -451,8 +451,23 @@ struct interrupt_frame *task_user_interrupt(struct interrupt_frame *frame) {
         frame->rax = user_spawn(process->root, frame->rdi, frame->rsi);
         return frame;
     case SYS_EXEC:
-        frame->rax = user_spawn(process->root, frame->rdi, frame->rsi);
+    {
+        char path[SPAWN_PATH_MAX + 1];
+        frame->rax = (u64)-1;
+        if (frame->rsi && frame->rsi <= SPAWN_PATH_MAX &&
+            user_copy_from(process->root, (u8 *)path, frame->rdi, frame->rsi)) {
+            int valid = 1;
+            for (u64 i = 0; i < frame->rsi; i++)
+                if (!path[i])
+                    valid = 0;
+            path[frame->rsi] = 0;
+            if (valid && user_exec(process, frame, path)) {
+                activate_address_space(process->root);
+                frame->rax = 0;
+            }
+        }
         return frame;
+    }
     case SYS_FORK:
         frame->rax = fork_current(frame);
         return frame;

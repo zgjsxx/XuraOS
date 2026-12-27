@@ -149,10 +149,16 @@ static int read_line(char *line) {
 }
 
 static void run_program(const char *path) {
-    long long pid = exec(path);
+    long long pid = fork();
     if (pid < 0) {
         puts("Unable to start program.");
         return;
+    }
+    if (pid == 0) {
+        if (exec(path) < 0)
+            _exit(127);
+        for (;;)
+            syscall1(SYS_SLEEP, 1000000);
     }
     struct user_wait_result result;
     if (waitpid(pid, &result) < 0) {
