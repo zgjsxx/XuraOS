@@ -31,6 +31,10 @@ void exit(int status) {
         __asm__ volatile ("hlt");
 }
 
+void _exit(int status) {
+    exit(status);
+}
+
 long long write(const char *text, usize length) {
     return syscall2(SYS_WRITE, (long long)(unsigned long long)text, (long long)length);
 }
@@ -62,6 +66,14 @@ long long spawn(const char *path) {
 
 long long wait_process(long long pid, void *result) {
     return syscall2(SYS_WAIT, pid, (long long)(unsigned long long)result);
+}
+
+long long exec(const char *path) {
+    return syscall2(SYS_EXEC, (long long)(unsigned long long)path, strlen(path));
+}
+
+long long waitpid(long long pid, void *result) {
+    return wait_process(pid, result);
 }
 
 int open(const char *path, int flags) {

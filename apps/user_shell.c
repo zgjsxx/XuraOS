@@ -149,13 +149,13 @@ static int read_line(char *line) {
 }
 
 static void run_program(const char *path) {
-    long long pid = spawn(path);
+    long long pid = exec(path);
     if (pid < 0) {
         puts("Unable to start program.");
         return;
     }
     struct user_wait_result result;
-    if (wait_process(pid, &result) < 0) {
+    if (waitpid(pid, &result) < 0) {
         puts("Unable to wait for program.");
         return;
     }

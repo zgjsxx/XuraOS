@@ -407,6 +407,9 @@ struct interrupt_frame *task_user_interrupt(struct interrupt_frame *frame) {
     case SYS_SPAWN:
         frame->rax = user_spawn(process->root, frame->rdi, frame->rsi);
         return frame;
+    case SYS_EXEC:
+        frame->rax = user_spawn(process->root, frame->rdi, frame->rsi);
+        return frame;
     case SYS_WAIT: {
         struct user_process child;
         frame->rax = (u64)-1;
