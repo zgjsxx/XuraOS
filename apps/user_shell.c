@@ -1,7 +1,7 @@
 #include "userlib.h"
 
 static void prompt(void) {
-    puts("xura> ");
+    write("xura> ", 6);
 }
 
 static void help(void) {
@@ -23,6 +23,131 @@ static int starts(const char *line, const char *prefix) {
     return prefix[i] == 0;
 }
 
+#define KEY_UP 256
+#define KEY_DOWN 257
+#define KEY_LEFT 258
+#define KEY_RIGHT 259
+#define KEY_HOME 260
+#define KEY_END 261
+#define KEY_DELETE 262
+#define HISTORY_SIZE 8
+
+static char history[HISTORY_SIZE][256];
+static usize history_count, history_next;
+
+static void copy_line(char *destination, const char *source) {
+    usize i = 0;
+    while (source[i]) {
+        destination[i] = source[i];
+        i++;
+    }
+    destination[i] = 0;
+}
+
+static const char *history_at(usize distance) {
+    return history[(history_next + HISTORY_SIZE - distance) % HISTORY_SIZE];
+}
+
+static void remember(const char *line) {
+    if (!line[0])
+        return;
+    if (history_count && equal(line, history_at(1)))
+        return;
+    copy_line(history[history_next], line);
+    history_next = (history_next + 1) % HISTORY_SIZE;
+    if (history_count < HISTORY_SIZE)
+        history_count++;
+}
+
+static void redraw(char *line, usize old_length, usize *cursor, usize length) {
+    while (*cursor) {
+        write("\b", 1);
+        (*cursor)--;
+    }
+    write(line, length);
+    for (usize i = length; i < old_length; i++)
+        write(" ", 1);
+    for (usize i = length; i < old_length; i++)
+        write("\b", 1);
+    *cursor = length;
+}
+
+static int read_line(char *line) {
+    char draft[256];
+    usize length = 0, cursor = 0, distance = 0;
+    line[0] = 0;
+    for (;;) {
+        int input = key();
+        if (!input) {
+            syscall1(SYS_SLEEP, 1);
+            continue;
+        }
+        if (input == '\n') {
+            write("\n", 1);
+            remember(line);
+            return 1;
+        }
+        if (input == 3) {
+            write("^C\n", 3);
+            line[0] = 0;
+            return 0;
+        }
+        if (input == KEY_LEFT || input == KEY_HOME) {
+            while (cursor) {
+                write("\b", 1);
+                cursor--;
+            }
+        } else if (input == KEY_RIGHT || input == KEY_END) {
+            while (cursor < length) {
+                write(&line[cursor], 1);
+                cursor++;
+            }
+        } else if (input == KEY_UP || input == KEY_DOWN) {
+            if ((input == KEY_UP && distance == history_count) ||
+                (input == KEY_DOWN && !distance))
+                continue;
+            if (!distance)
+                copy_line(draft, line);
+            distance = input == KEY_UP ? distance + 1 : distance - 1;
+            usize old_length = length;
+            length = 0;
+            if (distance)
+                copy_line(line, history_at(distance));
+            else
+                copy_line(line, draft);
+            while (line[length])
+                length++;
+            redraw(line, old_length, &cursor, length);
+        } else if (input == '\b' || input == KEY_DELETE) {
+            if (input == '\b' && cursor) {
+                cursor--;
+                for (usize i = cursor; i < length; i++)
+                    line[i] = line[i + 1];
+                length--;
+                redraw(line, length + 1, &cursor, length);
+            } else if (input == KEY_DELETE && cursor < length) {
+                for (usize i = cursor; i < length; i++)
+                    line[i] = line[i + 1];
+                length--;
+                redraw(line, length + 1, &cursor, length);
+            }
+        } else if (input >= 32 && input <= 126 && length + 1 < 256) {
+            for (usize i = length + 1; i > cursor; i--)
+                line[i] = line[i - 1];
+            line[cursor++] = (char)input;
+            length++;
+            write(line + cursor - 1, 1);
+            if (cursor < length) {
+                for (usize i = cursor; i < length; i++)
+                    write(&line[i], 1);
+                for (usize i = cursor; i < length; i++)
+                    write("\b", 1);
+            }
+            distance = 0;
+        }
+    }
+}
+
 static void run_program(const char *path) {
     long long pid = spawn(path);
     if (pid < 0) {
@@ -42,35 +167,7 @@ int main(void) {
     char line[256];
     for (;;) {
         prompt();
-        usize length = 0;
-        line[0] = 0;
-        for (;;) {
-            int input = key();
-            if (!input) {
-                syscall1(SYS_SLEEP, 1);
-                continue;
-            }
-            if (input == '\n') {
-                write("\n", 1);
-                break;
-            }
-            if (input == 3) {
-                puts("^C");
-                length = 0;
-                line[0] = 0;
-                break;
-            }
-            if (input == '\b' && length) {
-                length--;
-                line[length] = 0;
-                write("\b \b", 3);
-            } else if (input >= 32 && input <= 126 && length + 1 < sizeof(line)) {
-                line[length++] = (char)input;
-                line[length] = 0;
-                write((const char *)&line[length - 1], 1);
-            }
-        }
-        if (!line[0])
+        if (!read_line(line) || !line[0])
             continue;
         if (equal(line, "help")) {
             help();

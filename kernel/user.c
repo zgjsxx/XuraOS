@@ -74,7 +74,8 @@ u64 user_write(u64 root, u64 address, u64 size) {
     if (size > sizeof(buffer) - 1 || !user_copy_from(root, buffer, address, size))
         return (u64)-1;
     for (u64 i = 0; i < size; i++) {
-        if (buffer[i] != '\n' && (buffer[i] < 32 || buffer[i] > 126))
+        if (buffer[i] != '\n' && buffer[i] != '\b' &&
+            (buffer[i] < 32 || buffer[i] > 126))
             return (u64)-1;
     }
     buffer[size] = 0;

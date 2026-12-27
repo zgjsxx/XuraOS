@@ -407,11 +407,14 @@ u64 user_space_create(const struct executable *image) {
                 ((u8 *)physical)[i] = s->data[start + i];
         }
     }
-    u64 stack = pmm_alloc_page();
-    if (!stack)
-        goto failed;
-    clear_page((u64 *)stack);
-    pt[3] = stack | flags | user_data_flags;
+    for (unsigned page = 2; page <= 3; page++) {
+        u64 stack = pmm_alloc_page();
+        if (!stack)
+            goto failed;
+        clear_page((u64 *)stack);
+        pt[page] = stack | flags | user_data_flags;
+        mapped[mapped_count++] = stack;
+    }
     return frames[0];
 failed:
     for (unsigned i = 0; i < mapped_count; i++)
