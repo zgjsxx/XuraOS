@@ -26,6 +26,7 @@
 #define SYS_COMMAND 17
 #define SYS_EXEC 20
 #define SYS_FORK 21
+#define SYS_EXECVE 22
 #define WAIT_NO_FAULT 0xffffffffffffffff
 #define SPAWN_PATH_MAX 255
 

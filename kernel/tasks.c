@@ -39,7 +39,7 @@ struct task {
 };
 
 static struct task tasks[TASK_COUNT];
-static u8 idle_stack[4096] __attribute__((aligned(16)));
+static u8 *idle_stack;
 static unsigned current;
 static u64 next_id = 2;
 static u64 context_switches;
@@ -154,10 +154,15 @@ static void initialize_frame(struct task *task, u64 stack_top) {
 void tasks_init(void) {
     u64 flags = irq_save();
     user_init();
+    idle_stack = kmalloc(4096);
+    if (!idle_stack) {
+        irq_restore(flags);
+        return;
+    }
     tasks[0] = (struct task){.id = 1, .name = "shell", .state = RUNNING,
                             .switches = 1};
     tasks[IDLE_SLOT] = (struct task){.name = "idle", .state = READY, .entry = idle};
-    initialize_frame(&tasks[IDLE_SLOT], (u64)idle_stack + sizeof(idle_stack));
+    initialize_frame(&tasks[IDLE_SLOT], (u64)idle_stack + 4096);
     initialized = 1;
     irq_restore(flags);
 }
@@ -320,6 +325,48 @@ static int copy_user_path(struct user_process *process, u64 address, u64 length,
     return 1;
 }
 
+static int copy_exec_vector(u64 root, u64 vector, char destination[][USER_EXEC_STRING_MAX],
+                            unsigned *count) {
+    *count = 0;
+    if (!vector)
+        return 1;
+    for (;;) {
+        if (*count >= USER_EXEC_VECTOR_MAX)
+            return 0;
+        u64 address;
+        if (!user_copy_from(root, (u8 *)&address, vector + *count * sizeof(u64), sizeof(address)))
+            return 0;
+        if (!address)
+            return 1;
+        unsigned length = 0;
+        while (length + 1 < USER_EXEC_STRING_MAX) {
+            u8 value;
+            if (!user_copy_from(root, &value, address + length, 1))
+                return 0;
+            destination[*count][length++] = (char)value;
+            if (!value)
+                break;
+        }
+        if (!length || destination[*count][length - 1])
+            return 0;
+        (*count)++;
+    }
+}
+
+static int copy_user_cstring(u64 root, u64 address, char *destination, unsigned capacity) {
+    if (!address || !capacity)
+        return 0;
+    for (unsigned i = 0; i + 1 < capacity; i++) {
+        u8 value;
+        if (!user_copy_from(root, &value, address + i, 1))
+            return 0;
+        destination[i] = (char)value;
+        if (!value)
+            return 1;
+    }
+    return 0;
+}
+
 static int open_file(struct task *task, struct user_process *process,
                      u64 address, u64 length) {
     if (!copy_user_path(process, address, length, descriptor_path) ||
@@ -453,6 +500,7 @@ struct interrupt_frame *task_user_interrupt(struct interrupt_frame *frame) {
     case SYS_EXEC:
     {
         char path[SPAWN_PATH_MAX + 1];
+        struct user_exec_info info = {0};
         frame->rax = (u64)-1;
         if (frame->rsi && frame->rsi <= SPAWN_PATH_MAX &&
             user_copy_from(process->root, (u8 *)path, frame->rdi, frame->rsi)) {
@@ -461,10 +509,23 @@ struct interrupt_frame *task_user_interrupt(struct interrupt_frame *frame) {
                 if (!path[i])
                     valid = 0;
             path[frame->rsi] = 0;
-            if (valid && user_exec(process, frame, path)) {
+            if (valid && user_exec(process, frame, path, &info)) {
                 activate_address_space(process->root);
                 frame->rax = 0;
             }
+        }
+        return frame;
+    }
+    case SYS_EXECVE: {
+        char path[SPAWN_PATH_MAX + 1];
+        struct user_exec_info info = {0};
+        frame->rax = (u64)-1;
+        if (copy_user_cstring(process->root, frame->rdi, path, sizeof(path)) &&
+            copy_exec_vector(process->root, frame->rsi, info.args, &info.argc) &&
+            copy_exec_vector(process->root, frame->rdx, info.env, &info.envc) &&
+            user_exec(process, frame, path, &info)) {
+            activate_address_space(process->root);
+            frame->rax = 0;
         }
         return frame;
     }

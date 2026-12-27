@@ -19,6 +19,7 @@ _Static_assert(sizeof(struct tss) == 104, "Invalid 64-bit TSS");
 _Static_assert(sizeof(struct interrupt_frame) == 176, "Invalid interrupt frame");
 
 static struct tss tss;
+static u8 *program_file;
 static u64 gdt[7] = {
     0, 0x00af9a000000ffffull, 0x00cf92000000ffffull,
     0x00affa000000ffffull, 0x00cff2000000ffffull, 0, 0
@@ -84,18 +85,17 @@ u64 user_write(u64 root, u64 address, u64 size) {
 }
 
 static u64 load_program(const char *path, int report) {
-    static u8 *file;
-    if (!file)
-        file = kmalloc(FS_FILE_SIZE);
-    if (!file)
+    if (!program_file)
+        program_file = kmalloc(FS_FILE_SIZE);
+    if (!program_file)
         return 0;
     if (!disk_try_lock())
         return 0;
-    int size = fs_read(path, file, report);
+    int size = fs_read(path, program_file, report);
     struct executable image;
     u64 id = 0;
     if (size >= 0) {
-        if (elf_parse(file, (u64)size, &image)) {
+        if (elf_parse(program_file, (u64)size, &image)) {
             id = task_create_user(USER_ELF, (u64)&image);
             if (!id && report)
                 print("Unable to create user process.\n");
@@ -119,18 +119,70 @@ u64 user_spawn(u64 root, u64 address, u64 size) {
     return id ? id : (u64)-1;
 }
 
-int user_exec(struct user_process *process, struct interrupt_frame *frame, const char *path) {
-    static u8 *file;
-    if (!file)
-        file = kmalloc(FS_FILE_SIZE);
-    if (!file || !disk_try_lock())
+static int prepare_user_stack(u64 root, const struct user_exec_info *info,
+                              u64 *stack, u64 *argv_address, u64 *env_address) {
+    u64 cursor = USER_STACK_TOP;
+    u64 argv[USER_EXEC_VECTOR_MAX], env[USER_EXEC_VECTOR_MAX];
+    for (unsigned i = info->envc; i; i--) {
+        unsigned index = i - 1;
+        unsigned length = 0;
+        while (info->env[index][length])
+            length++;
+        cursor -= length + 1;
+        if (!user_copy_to(root, cursor, (const u8 *)info->env[index], length + 1))
+            return 0;
+        env[index] = cursor;
+    }
+    for (unsigned i = info->argc; i; i--) {
+        unsigned index = i - 1;
+        unsigned length = 0;
+        while (info->args[index][length])
+            length++;
+        cursor -= length + 1;
+        if (!user_copy_to(root, cursor, (const u8 *)info->args[index], length + 1))
+            return 0;
+        argv[index] = cursor;
+    }
+    cursor &= ~7ull;
+    *env_address = cursor - (info->envc + 1) * sizeof(u64);
+    *argv_address = *env_address - (info->argc + 1) * sizeof(u64);
+    u64 zero = 0;
+    for (unsigned i = 0; i < info->envc; i++)
+        if (!user_copy_to(root, *env_address + i * sizeof(u64),
+                          (const u8 *)&env[i], sizeof(u64)))
+            return 0;
+    if (!user_copy_to(root, *env_address + info->envc * sizeof(u64),
+                      (const u8 *)&zero, sizeof(zero)))
         return 0;
-    int size = fs_read(path, file, 0);
+    for (unsigned i = 0; i < info->argc; i++)
+        if (!user_copy_to(root, *argv_address + i * sizeof(u64),
+                          (const u8 *)&argv[i], sizeof(u64)))
+            return 0;
+    if (!user_copy_to(root, *argv_address + info->argc * sizeof(u64),
+                      (const u8 *)&zero, sizeof(zero)))
+        return 0;
+    *stack = *argv_address;
+    return 1;
+}
+
+int user_exec(struct user_process *process, struct interrupt_frame *frame,
+              const char *path, const struct user_exec_info *info) {
+    if (!program_file)
+        program_file = kmalloc(FS_FILE_SIZE);
+    if (!program_file || !disk_try_lock())
+        return 0;
+    int size = fs_read(path, program_file, 0);
     struct executable image;
     u64 root = 0;
-    if (size >= 0 && elf_parse(file, (u64)size, &image))
+    if (size >= 0 && elf_parse(program_file, (u64)size, &image))
         root = user_space_create(&image);
     if (!root) {
+        disk_unlock();
+        return 0;
+    }
+    u64 stack, argv_address, env_address;
+    if (!prepare_user_stack(root, info, &stack, &argv_address, &env_address)) {
+        user_space_destroy(root);
         disk_unlock();
         return 0;
     }
@@ -139,9 +191,10 @@ int user_exec(struct user_process *process, struct interrupt_frame *frame, const
     frame->cs = USER_CS;
     frame->ss = USER_SS;
     frame->rip = image.entry;
-    frame->rsp = USER_STACK_TOP - 8;
-    frame->rdi = USER_ELF;
-    frame->rsi = 0;
+    frame->rsp = stack;
+    frame->rdi = info->argc;
+    frame->rsi = argv_address;
+    frame->rdx = env_address;
     user_space_destroy(old_root);
     disk_unlock();
     return 1;

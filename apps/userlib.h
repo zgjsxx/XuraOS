@@ -19,6 +19,7 @@ int command(char *line);
 long long spawn(const char *path);
 long long wait_process(long long pid, void *result);
 long long exec(const char *path);
+long long execve(const char *path, const char *const argv[], const char *const envp[]);
 long long waitpid(long long pid, void *result);
 long long fork(void);
 int open(const char *path, int flags);

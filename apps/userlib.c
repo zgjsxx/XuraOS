@@ -69,7 +69,13 @@ long long wait_process(long long pid, void *result) {
 }
 
 long long exec(const char *path) {
-    return syscall2(SYS_EXEC, (long long)(unsigned long long)path, strlen(path));
+    return execve(path, 0, 0);
+}
+
+long long execve(const char *path, const char *const argv[], const char *const envp[]) {
+    return syscall3(SYS_EXECVE, (long long)(unsigned long long)path,
+                    (long long)(unsigned long long)argv,
+                    (long long)(unsigned long long)envp);
 }
 
 long long waitpid(long long pid, void *result) {
