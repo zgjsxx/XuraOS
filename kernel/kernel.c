@@ -519,7 +519,7 @@ void kernel_main(u32 drive) {
     serial_init();
     clear();
     interrupts_init();
-    print("XuraOS 0.10.0 | x86-64\n");
+    print("XuraOS 0.12.0 | x86-64\n");
     print(drive < 0x80 ? "Live ISO session\n" : "Installed disk session\n");
     print(interrupts_keyboard_active() ? "Interrupts ready: PIT and PS/2 keyboard\n"
                                        : "Interrupts ready: PIT; keyboard polling fallback\n");
@@ -541,7 +541,7 @@ void kernel_main(u32 drive) {
         if (equal(line, "help"))
             help();
         else if (equal(line, "version"))
-            print("XuraOS 0.10.0 (x86-64 long mode)\n");
+            print("XuraOS 0.12.0 (x86-64 long mode)\n");
         else if (equal(line, "clear"))
             clear();
         else if (equal(line, "history"))

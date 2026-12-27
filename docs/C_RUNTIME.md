@@ -1,11 +1,14 @@
 # XuraOS 用户态 C 运行环境
 
-适用 XuraOS 0.10.0。现在可以运行由 GCC 编译的 C 程序。
+适用 XuraOS 0.12.0。现在可以运行由 GCC 编译的 C 程序，并通过文件描述符读取 XuraFS 文件。
 
 ```text
 xura> run c_hello.elf
 Hello from a GCC-compiled C program!
 User PID 2 exited with status 0.
+xura> run c_file.elf
+Read through an XuraFS file descriptor.
+User PID 3 exited with status 0.
 ```
 
 ## 构成
@@ -15,8 +18,9 @@ User PID 2 exited with status 0.
 | 文件 | 作用 |
 | --- | --- |
 | `crt0.S` | 作为程序入口调用 `main`，把返回值交给 `SYS_EXIT` |
-| `userlib.c` | 封装系统调用，实现 `write`、`puts`、`strlen`、`memcpy` 和 `memset` |
+| `userlib.c` | 封装系统调用，实现控制台输出、`open`、`read`、`close`、`seek`、`memcpy` 和 `memset` |
 | `c_hello.c` | 通过 `puts` 输出一行文字的示例程序 |
+| `c_file.c` | 打开 `c_message.txt`，读取内容并写入标准输出 |
 
 用户程序使用 `-ffreestanding` 编译，不依赖宿主机的 libc、启动文件或动态链接器。链接脚本把程序放到 `0x8000000000`，构建脚本再将生成的代码包装为 XuraOS 当前支持的静态 ELF64。
 
@@ -37,18 +41,18 @@ int puts(const char *text) {
 
 `build.py` 会完成以下步骤。
 
-1. 编译 `crt0.S`、`userlib.c` 和 `c_hello.c`。
+1. 编译 `crt0.S`、`userlib.c`、`c_hello.c` 和 `c_file.c`。
 2. 用 `apps/user.ld` 链接成一个静态 x86-64 程序。
 3. 生成 ELF64 头和两个程序段。
-4. 将 `c_hello.elf` 放进 XuraFS 的初始目录。
+4. 将两个 C ELF 程序和 `c_message.txt` 放进 XuraFS 的初始目录。
 5. 生成新的 ISO。
 
 ```powershell
 python build.py
 ```
 
-从硬盘启动后，`ls` 可以看到 `c_hello.elf`。运行 `run c_hello.elf`，就能验证程序由 GCC 编译、由 XuraOS 加载，并在 Ring 3 执行。
+从硬盘启动后，`ls` 可以看到两个 C 程序和文本文件。运行 `run c_file.elf`，就能验证用户程序通过 `open`、`read` 和终端文件描述符读取内容。
 
 ## 当前限制
 
-这是 XuraOS 自己的用户态 C 环境，使用 XuraOS 系统调用。它不是 Linux libc，也不能直接运行 Debian 编译的动态 ELF。当前仍限制为单页代码和单页数据，下一步会扩展多页 ELF、文件描述符和更多 C 运行库函数。
+这是 XuraOS 自己的用户态 C 环境，使用 XuraOS 系统调用。它不是 Linux libc，也不能直接运行 Debian 编译的动态 ELF。当前文件读取单次最多返回 512 字节，文件系统每个文件最多 4 KiB。

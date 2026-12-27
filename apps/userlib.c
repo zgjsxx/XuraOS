@@ -18,6 +18,13 @@ long long syscall2(long long number, long long first, long long second) {
     return result;
 }
 
+long long syscall3(long long number, long long first, long long second, long long third) {
+    long long result;
+    __asm__ volatile ("int $0x81" : "=a"(result) : "a"(number), "D"(first),
+                      "S"(second), "d"(third) : "rcx", "r11", "memory", "cc");
+    return result;
+}
+
 void exit(int status) {
     syscall1(SYS_EXIT, status);
     for (;;)
@@ -38,6 +45,28 @@ usize strlen(const char *text) {
 int puts(const char *text) {
     usize length = strlen(text);
     return write(text, length) == (long)length && write("\n", 1) == 1 ? 0 : -1;
+}
+
+int open(const char *path, int flags) {
+    (void)flags;
+    return (int)syscall2(SYS_OPEN, (long long)(unsigned long long)path,
+                         (long long)strlen(path));
+}
+
+long long read(int fd, void *buffer, usize size) {
+    return syscall3(SYS_READ, fd, (long long)(unsigned long long)buffer, size);
+}
+
+long long fd_write(int fd, const void *buffer, usize size) {
+    return syscall3(SYS_FD_WRITE, fd, (long long)(unsigned long long)buffer, size);
+}
+
+int close(int fd) {
+    return (int)syscall1(SYS_CLOSE, fd);
+}
+
+long long seek(int fd, usize offset) {
+    return syscall2(SYS_SEEK, fd, offset);
 }
 
 void *memcpy(void *destination, const void *source, usize size) {

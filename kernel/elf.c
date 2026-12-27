@@ -18,8 +18,7 @@ struct program_header {
 _Static_assert(sizeof(struct elf_header) == 64, "ELF64 header");
 _Static_assert(sizeof(struct program_header) == 56, "ELF64 program header");
 
-/* Static x86-64 executables, one RX page and an optional RW data page.
-   Check every file offset before dereferencing it, including zero-fill segments. */
+/* Validate static ELF64 load segments before the memory manager copies them. */
 int elf_parse(const u8 *file, u64 size, struct executable *image) {
     if (size < sizeof(struct elf_header))
         return 0;
@@ -35,19 +34,29 @@ int elf_parse(const u8 *file, u64 size, struct executable *image) {
     const struct program_header *ph = (const struct program_header *)(file + h->phoff);
     for (unsigned i = 0; i < h->phnum; i++) {
         const struct program_header *p = &ph[i];
-        if (p->type != 1 || !p->memsz || p->memsz > PAGE_SIZE ||
+        if (p->type != 1 || !p->memsz || p->memsz > EXECUTABLE_SEGMENTS * PAGE_SIZE ||
             p->filesz > p->memsz || p->offset > size || p->filesz > size - p->offset ||
+            p->address < USER_BASE || (p->address & (PAGE_SIZE - 1)) ||
             (p->align > 1 && ((p->align & (p->align - 1)) ||
-                              ((p->offset ^ p->address) & (p->align - 1)))))
+                              ((p->offset ^ p->address) & (p->align - 1))))) {
             return 0;
-        if (p->address == USER_BASE && p->flags == 5 && !image->code) {
-            image->code = file + p->offset;
-            image->code_size = p->filesz;
-        } else if (p->address == USER_BASE + PAGE_SIZE && p->flags == 6 && !image->data) {
-            image->data = file + p->offset;
-            image->data_size = p->filesz;
-        } else
+        }
+        if (image->count >= EXECUTABLE_SEGMENTS || p->address + p->memsz < p->address ||
+            p->address + p->memsz > USER_STACK_TOP)
             return 0;
+        struct executable_segment *segment = &image->segments[image->count++];
+        segment->data = file + p->offset;
+        segment->address = p->address;
+        segment->filesz = p->filesz;
+        segment->memsz = p->memsz;
+        segment->flags = p->flags;
     }
-    return image->code && h->entry >= USER_BASE && h->entry - USER_BASE < image->code_size;
+    if (h->entry < USER_BASE || h->entry >= USER_STACK_TOP) {
+        return 0;
+    }
+    for (unsigned i = 0; i < image->count; i++)
+        if (h->entry >= image->segments[i].address &&
+            h->entry - image->segments[i].address < image->segments[i].memsz)
+            return 1;
+    return 0;
 }

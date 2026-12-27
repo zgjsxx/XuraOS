@@ -1,6 +1,8 @@
 #include "tasks.h"
 #include "memory.h"
 #include "console.h"
+#include "fs.h"
+#include "disk.h"
 
 #define TASK_COUNT (TASK_MAX_BACKGROUND + 2u)
 #define STACK_PAGES 4u
@@ -8,6 +10,14 @@
 #define STACK_REGION 0x3000000000ull
 #define STACK_STRIDE (STACK_SIZE + PAGE_SIZE)
 #define IDLE_SLOT (TASK_COUNT - 1)
+#define FILE_DESCRIPTOR_COUNT 4u
+#define FILE_READ_CHUNK 512u
+
+struct file_handle {
+    int used;
+    u64 offset;
+    u16 file_id;
+};
 
 enum task_state { UNUSED, READY, RUNNING, SLEEPING, BLOCKED, EXITED, ZOMBIE };
 
@@ -24,6 +34,7 @@ struct task {
     u64 ticks;
     u64 switches;
     unsigned slice;
+    struct file_handle *files;
 };
 
 static struct task tasks[TASK_COUNT];
@@ -32,6 +43,17 @@ static unsigned current;
 static u64 next_id = 2;
 static u64 context_switches;
 static int initialized;
+static u8 descriptor_buffer[FILE_READ_CHUNK];
+static char descriptor_path[SPAWN_PATH_MAX + 1];
+
+static void initialize_descriptors(struct task *task) {
+    task->files = kmalloc(sizeof(struct file_handle) * FILE_DESCRIPTOR_COUNT);
+    if (!task->files)
+        return;
+    for (unsigned i = 0; i < FILE_DESCRIPTOR_COUNT; i++)
+        task->files[i] = (struct file_handle){0};
+    task->files[0].used = task->files[1].used = task->files[2].used = 1;
+}
 
 static u64 stack_base(unsigned slot) {
     return STACK_REGION + slot * STACK_STRIDE + PAGE_SIZE;
@@ -107,6 +129,7 @@ static void reap_exited(void) {
                 task->process.root = 0;
             }
             release_stack(slot, STACK_PAGES);
+            kfree(task->files);
             task->frame = 0;
             task->state = ZOMBIE;
         }
@@ -143,6 +166,14 @@ static u64 create_task(const char *name, void (*entry)(void *), void *argument,
         }
         if (user)
             task->parent_id = tasks[current].id;
+        if (user) {
+            initialize_descriptors(task);
+            if (!task->files) {
+                release_stack(slot, STACK_PAGES);
+                *task = (struct task){0};
+                break;
+            }
+        }
         task->id = id = next_id++;
         task->state = READY;
         break;
@@ -233,12 +264,61 @@ static void sleep_current(u64 ticks) {
     tasks[current].state = SLEEPING;
 }
 
+static int copy_user_path(struct user_process *process, u64 address, u64 length,
+                          char *path) {
+    if (!length || length > SPAWN_PATH_MAX ||
+        !user_copy_from(process->root, (u8 *)path, address, length))
+        return 0;
+    for (u64 i = 0; i < length; i++)
+        if (!path[i])
+            return 0;
+    path[length] = 0;
+    return 1;
+}
+
+static int open_file(struct task *task, struct user_process *process,
+                     u64 address, u64 length) {
+    if (!copy_user_path(process, address, length, descriptor_path) ||
+        !disk_try_lock())
+        return -1;
+    int file_id = fs_file_id(descriptor_path);
+    disk_unlock();
+    if (file_id <= 0)
+        return -1;
+    for (unsigned fd = 3; fd < FILE_DESCRIPTOR_COUNT; fd++) {
+        if (!task->files[fd].used) {
+            task->files[fd].used = 1;
+            task->files[fd].offset = 0;
+            task->files[fd].file_id = (u16)file_id;
+            return (int)fd;
+        }
+    }
+    return -1;
+}
+
+static u64 read_file(struct task *task, struct user_process *process,
+                     u64 fd, u64 address, u64 size) {
+    if (!task->files || fd >= FILE_DESCRIPTOR_COUNT || fd < 3 || !task->files[fd].used ||
+        !size || size > FILE_READ_CHUNK)
+        return (u64)-1;
+    if (!disk_try_lock())
+        return (u64)-1;
+    int count = fs_read_id_at(task->files[fd].file_id, descriptor_buffer,
+                              (unsigned)task->files[fd].offset, (unsigned)size);
+    disk_unlock();
+    if (count < 0 || !user_copy_to(process->root, address, descriptor_buffer, (u64)count))
+        return (u64)-1;
+    task->files[fd].offset += (u64)count;
+    return (u64)count;
+}
+
 struct interrupt_frame *task_user_interrupt(struct interrupt_frame *frame) {
     struct task *task = &tasks[current];
     struct user_process *process = &task->process;
     if (frame->vector != USER_CALL_VECTOR) {
         process->result.fault = frame->vector;
         process->result.error = frame->error;
+        process->result.address = frame->rip;
         if (frame->vector == 14)
             __asm__ volatile ("mov %%cr2, %0" : "=r"(process->result.address));
         finish_process(task);
@@ -250,6 +330,50 @@ struct interrupt_frame *task_user_interrupt(struct interrupt_frame *frame) {
         return frame;
     case SYS_WRITE:
         frame->rax = user_write(process->root, frame->rdi, frame->rsi);
+        return frame;
+    case SYS_OPEN:
+        frame->rax = (u64)open_file(task, process, frame->rdi, frame->rsi);
+        return frame;
+    case SYS_READ:
+        frame->rax = read_file(task, process, frame->rdi, frame->rsi, frame->rdx);
+        return frame;
+    case SYS_FD_WRITE:
+        if (frame->rdi == 1 || frame->rdi == 2) {
+            frame->rax = user_write(process->root, frame->rsi, frame->rdx);
+        } else if (task->files && frame->rdi < FILE_DESCRIPTOR_COUNT &&
+                   frame->rdi >= 3 && task->files[frame->rdi].used &&
+                   frame->rdx && frame->rdx <= FILE_READ_CHUNK &&
+                   user_copy_from(process->root, descriptor_buffer, frame->rsi, frame->rdx) &&
+                   disk_try_lock()) {
+            int count = fs_write_id_at(task->files[frame->rdi].file_id,
+                                       descriptor_buffer,
+                                       (unsigned)task->files[frame->rdi].offset,
+                                       (unsigned)frame->rdx);
+            disk_unlock();
+            if (count >= 0)
+                task->files[frame->rdi].offset += (u64)count;
+            frame->rax = count < 0 ? (u64)-1 : (u64)count;
+        } else {
+            frame->rax = (u64)-1;
+        }
+        return frame;
+    case SYS_CLOSE:
+        if (frame->rdi >= 3 && frame->rdi < FILE_DESCRIPTOR_COUNT &&
+            task->files[frame->rdi].used) {
+            task->files[frame->rdi].used = 0;
+            frame->rax = 0;
+        } else {
+            frame->rax = (u64)-1;
+        }
+        return frame;
+    case SYS_SEEK:
+        if (frame->rdi >= 3 && frame->rdi < FILE_DESCRIPTOR_COUNT &&
+            task->files[frame->rdi].used && frame->rsi <= FS_FILE_SIZE) {
+            task->files[frame->rdi].offset = frame->rsi;
+            frame->rax = frame->rsi;
+        } else {
+            frame->rax = (u64)-1;
+        }
         return frame;
     case SYS_SPAWN:
         frame->rax = user_spawn(process->root, frame->rdi, frame->rsi);
@@ -366,16 +490,19 @@ void task_list(void) {
     static const char *const state_names[] = {
         "unused", "ready", "running", "sleeping", "blocked", "exited", "zombie"
     };
-    struct task snapshot[TASK_COUNT];
+    struct task_view { u64 id, ticks, switches; enum task_state state; const char *name; };
+    struct task_view snapshot[TASK_COUNT];
     u64 flags = irq_save();
     reap_exited();
     for (unsigned slot = 0; slot < TASK_COUNT; slot++)
-        snapshot[slot] = tasks[slot];
+        snapshot[slot] = (struct task_view){tasks[slot].id, tasks[slot].ticks,
+                                           tasks[slot].switches, tasks[slot].state,
+                                           tasks[slot].name};
     u64 switches = context_switches;
     irq_restore(flags);
     print("ID  State  CPU ticks  Switch-ins  Name\n");
     for (unsigned slot = 0; slot < TASK_COUNT; slot++) {
-        const struct task *task = &snapshot[slot];
+        const struct task_view *task = &snapshot[slot];
         if (task->state == UNUSED)
             continue;
         print_number(task->id);

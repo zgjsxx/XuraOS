@@ -1,6 +1,7 @@
 #include "fs.h"
 #include "disk.h"
 #include "console.h"
+#include "memory.h"
 
 #define FS_START 256
 #define SLOT_COUNT 15
@@ -31,13 +32,17 @@ _Static_assert(FS_START + 2 + SLOT_COUNT * 2 * BLOCK_SECTORS == FS_END_LBA,
 
 extern const u8 hello_elf[], hello_elf_end[], pid_elf[], pid_elf_end[];
 extern const u8 parent_elf[], parent_elf_end[], c_hello_elf[], c_hello_elf_end[];
+extern const u8 c_file_elf[], c_file_elf_end[], c_message_txt[], c_message_txt_end[];
+extern const u8 c_large_elf[], c_large_elf_end[];
 static struct directory directory;
 static int live, mounted;
 static unsigned active, cwd;
-static u8 file_buffer[FS_FILE_SIZE + 1];
+static u8 *file_buffer;
 static const struct directory initial_directory = {.magic = MAGIC, .entries = {
     {.name = "hello.elf", .kind = FILE_KIND}, {.name = "pid.elf", .kind = FILE_KIND},
-    {.name = "parent.elf", .kind = FILE_KIND}, {.name = "c_hello.elf", .kind = FILE_KIND}
+    {.name = "parent.elf", .kind = FILE_KIND}, {.name = "c_hello.elf", .kind = FILE_KIND},
+    {.name = "c_file.elf", .kind = FILE_KIND}, {.name = "c_message.txt", .kind = FILE_KIND},
+    {.name = "c_large.elf", .kind = FILE_KIND}
 }};
 
 static int valid_name(const char *name) {
@@ -141,10 +146,19 @@ static int initialize(void) {
            store(&initial, 1, pid_elf, (unsigned)((u64)pid_elf_end - (u64)pid_elf)) &&
            store(&initial, 2, parent_elf, (unsigned)((u64)parent_elf_end - (u64)parent_elf)) &&
            store(&initial, 3, c_hello_elf, (unsigned)((u64)c_hello_elf_end - (u64)c_hello_elf)) &&
+           store(&initial, 4, c_file_elf, (unsigned)((u64)c_file_elf_end - (u64)c_file_elf)) &&
+           store(&initial, 5, c_message_txt, (unsigned)((u64)c_message_txt_end - (u64)c_message_txt)) &&
+           store(&initial, 6, c_large_elf, (unsigned)((u64)c_large_elf_end - (u64)c_large_elf)) &&
            commit(&initial) && commit(&initial);
 }
 
 void fs_mount(u32 drive) {
+    if (!file_buffer)
+        file_buffer = kmalloc(FS_FILE_SIZE + 1);
+    if (!file_buffer) {
+        print("XuraFS memory unavailable.\n");
+        return;
+    }
     live = drive < 0x80;
     if (live) {
         directory = initial_directory;
@@ -232,6 +246,42 @@ void fs_prompt(void) {
     print("> ");
 }
 
+static int read_id(unsigned id, u8 *buffer, int report) {
+    if (id == 0 || id > SLOT_COUNT || directory.entries[id - 1].kind != FILE_KIND)
+        return -1;
+    if (live) {
+        const u8 *start = id == 1 ? hello_elf : id == 2 ? pid_elf :
+                          id == 3 ? parent_elf : id == 4 ? c_hello_elf :
+                          id == 5 ? c_file_elf : id == 6 ? c_message_txt : c_large_elf;
+        const u8 *end = id == 1 ? hello_elf_end : id == 2 ? pid_elf_end :
+                        id == 3 ? parent_elf_end : id == 4 ? c_hello_elf_end :
+                        id == 5 ? c_file_elf_end : id == 6 ? c_message_txt_end : c_large_elf_end;
+        unsigned size = (unsigned)((u64)end - (u64)start);
+        for (unsigned i = 0; i < size; i++)
+            buffer[i] = start[i];
+        return (int)size;
+    }
+    const struct entry *e = &directory.entries[id - 1];
+    u32 lba = file_lba(id - 1, e->bank);
+    for (unsigned offset = 0; offset < e->size; offset += 512)
+        if (!ata_read(lba++, buffer + offset))
+            goto bad_file;
+    if (e->crc != disk_crc(buffer, e->size))
+        goto bad_file;
+    return e->size;
+bad_file:
+    if (report)
+        print("File read or checksum failed.\n");
+    return -1;
+}
+
+int fs_file_id(const char *path) {
+    char name[23];
+    unsigned parent;
+    int id = resolve(path, name, &parent);
+    return id > 0 && directory.entries[id - 1].kind == FILE_KIND ? id : -1;
+}
+
 int fs_read(const char *path, u8 *buffer, int report) {
     if (!live && !mounted) {
         if (report)
@@ -246,29 +296,54 @@ int fs_read(const char *path, u8 *buffer, int report) {
             print("File not found.\n");
         return -1;
     }
-    if (live) {
-        const u8 *start = id == 1 ? hello_elf : id == 2 ? pid_elf :
-                          id == 3 ? parent_elf : c_hello_elf;
-        const u8 *end = id == 1 ? hello_elf_end : id == 2 ? pid_elf_end :
-                        id == 3 ? parent_elf_end : c_hello_elf_end;
-        unsigned size = (unsigned)((u64)end - (u64)start);
-        for (unsigned i = 0; i < size; i++)
-            buffer[i] = start[i];
-        return (int)size;
-    }
-    const struct entry *e = &directory.entries[id - 1];
-    u32 lba = file_lba((unsigned)id - 1, e->bank);
-    for (unsigned offset = 0; offset < e->size; offset += 512) {
-        if (!ata_read(lba++, buffer + offset))
-            goto bad_file;
-    }
-    if (e->crc != disk_crc(buffer, e->size))
-        goto bad_file;
-    return e->size;
-bad_file:
-    if (report)
-        print("File read or checksum failed.\n");
-    return -1;
+    return read_id((unsigned)id, buffer, report);
+}
+
+int fs_read_at(const char *path, u8 *buffer, unsigned offset, unsigned size) {
+    if (size == 0)
+        return 0;
+    int length = fs_read(path, file_buffer, 0);
+    if (length < 0 || offset >= (unsigned)length)
+        return 0;
+    unsigned count = (unsigned)length - offset;
+    if (count > size)
+        count = size;
+    for (unsigned i = 0; i < count; i++)
+        buffer[i] = file_buffer[offset + i];
+    return (int)count;
+}
+
+int fs_read_id_at(unsigned id, u8 *buffer, unsigned offset, unsigned size) {
+    if (!size)
+        return 0;
+    int length = read_id(id, file_buffer, 0);
+    if (length < 0 || offset >= (unsigned)length)
+        return 0;
+    unsigned count = (unsigned)length - offset;
+    if (count > size)
+        count = size;
+    for (unsigned i = 0; i < count; i++)
+        buffer[i] = file_buffer[offset + i];
+    return (int)count;
+}
+
+int fs_write_id_at(unsigned id, const u8 *buffer, unsigned offset, unsigned size) {
+    if (live || !mounted || id == 0 || id > SLOT_COUNT || !size ||
+        offset > FS_FILE_SIZE || size > FS_FILE_SIZE - offset ||
+        directory.entries[id - 1].kind != FILE_KIND)
+        return -1;
+    int length = read_id(id, file_buffer, 0);
+    if (length < 0 || offset > (unsigned)length)
+        return -1;
+    unsigned end = offset + size;
+    if (end > (unsigned)length)
+        length = (int)end;
+    for (unsigned i = 0; i < size; i++)
+        file_buffer[offset + i] = buffer[i];
+    struct directory next = directory;
+    if (!store(&next, id - 1, file_buffer, (unsigned)length) || !commit(&next))
+        return -1;
+    return (int)size;
 }
 
 static void list(unsigned parent) {
@@ -466,7 +541,7 @@ int fs_command(char *line) {
         else if (cd)
             cwd = (unsigned)id;
         else if (live)
-            print("hello.elf\npid.elf\nparent.elf\nc_hello.elf\n");
+            print("hello.elf\npid.elf\nparent.elf\nc_hello.elf\nc_file.elf\nc_message.txt\nc_large.elf\n");
         else
             list((unsigned)id);
     } else if (!writable())

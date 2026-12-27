@@ -17,6 +17,11 @@
 #define SYS_TICKS 8
 #define SYS_SPAWN 9
 #define SYS_WAIT 10
+#define SYS_OPEN 11
+#define SYS_READ 12
+#define SYS_FD_WRITE 13
+#define SYS_CLOSE 14
+#define SYS_SEEK 15
 #define WAIT_NO_FAULT 0xffffffffffffffff
 #define SPAWN_PATH_MAX 255
 

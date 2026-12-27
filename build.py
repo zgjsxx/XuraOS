@@ -15,7 +15,7 @@ LONG_MODE_SIZE = 1024
 SECTOR = 512
 ISO_BLOCK = 2048
 FLOPPY_SIZE = 1440 * 1024
-VERSION = "0.10.0"
+VERSION = "0.12.0"
 
 
 def toolchain(directory):
@@ -154,26 +154,29 @@ def build_apps(tools):
         "-mgeneral-regs-only", "-nostdinc", "-Os", "-Wall", "-Wextra", "-Werror",
     ]
     run(tools["gcc"], "-m64", "-c", ROOT / "apps/crt0.S", "-o", "crt0.o")
-    for source in ("userlib", "c_hello"):
+    for source in ("userlib", "c_hello", "c_file", "c_large"):
         run(tools["gcc"], *user_c_options, "-c", ROOT / f"apps/{source}.c",
             "-o", f"{source}.o")
-    run(tools["ld"], "-m", "i386pep", "--image-base", "0", "--disable-reloc-section",
-        "--section-alignment", "16", "--file-alignment", "16", "-T", ROOT / "apps/user.ld",
-        "-o", "c_hello.linked", "crt0.o", "userlib.o", "c_hello.o")
-    run(tools["objcopy"], "-O", "binary", "c_hello.linked", "c_hello.bin")
-    c_code = (BUILD / "c_hello.bin").read_bytes()
-    if len(c_code) > 4096:
-        raise SystemExit("c_hello.elf exceeds one filesystem slot.")
-    base = 0x8000000000
-    offset = 256
-    ident = b"\x7fELF\x02\x01\x01".ljust(16, b"\0")
-    # crt0 is first in .text.startup and currently begins at this flat offset.
-    entry = base + 0x80
-    header = struct.pack("<16sHHIQQQIHHHHHH", ident, 2, 62, 1, entry, 64, 0,
-                         0, 64, 56, 2, 0, 0, 0)
-    header += struct.pack("<IIQQQQQQ", 1, 5, offset, base, base, len(c_code), len(c_code), 256)
-    header += struct.pack("<IIQQQQQQ", 1, 6, 0, base + 4096, base + 4096, 0, 4096, 4096)
-    (BUILD / "c_hello.elf").write_bytes(header.ljust(offset, b"\0") + c_code)
+    for name in ("c_hello", "c_file", "c_large"):
+        run(tools["ld"], "-m", "i386pep", "--image-base", "0", "--disable-reloc-section",
+            "--section-alignment", "16", "--file-alignment", "16", "-T", ROOT / "apps/user.ld",
+            "-o", f"{name}.linked", "crt0.o", "userlib.o", f"{name}.o")
+        run(tools["objcopy"], "-O", "binary", f"{name}.linked", f"{name}.bin")
+        c_code = (BUILD / f"{name}.bin").read_bytes()
+        if len(c_code) > 8192:
+            raise SystemExit(f"{name}.elf exceeds one filesystem slot.")
+        base = 0x8000000000
+        offset = 256
+        ident = b"\x7fELF\x02\x01\x01".ljust(16, b"\0")
+        entry = base
+        header = struct.pack("<16sHHIQQQIHHHHHH", ident, 2, 62, 1, entry, 64, 0,
+                             0, 64, 56, 2, 0, 0, 0)
+        code_pages = (len(c_code) + 4095) // 4096
+        code_memsz = code_pages * 4096
+        data_base = base + code_memsz
+        header += struct.pack("<IIQQQQQQ", 1, 5, offset, base, base, len(c_code), code_memsz, 256)
+        header += struct.pack("<IIQQQQQQ", 1, 6, 0, data_base, data_base, 0, 4096, 4096)
+        (BUILD / f"{name}.elf").write_bytes(header.ljust(offset, b"\0") + c_code)
     run(tools["as"], "--64", ROOT / "apps/images.s", "-o", "images.o")
 
 

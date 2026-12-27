@@ -1,6 +1,6 @@
 # XuraOS
 
-XuraOS 是一个从零开发的 x86-64 操作系统项目，可从 ISO 启动并安装到硬盘。当前版本 **0.9.0** 支持中断与异常处理、内存管理、任务调度和 Ring 3 用户程序，提供 XuraFS 文件系统、ELF64 加载器、交互式 Shell 和进程创建与等待。
+XuraOS 是一个从零开发的 x86-64 操作系统项目，可从 ISO 启动并安装到硬盘。当前版本 **0.12.0** 支持多页静态 ELF、Ring 3 C 用户程序、XuraFS 文件描述符、进程管理和交互式 Shell。
 
 ## 当前功能
 
@@ -10,7 +10,8 @@ XuraOS 是一个从零开发的 x86-64 操作系统项目，可从 ISO 启动并
 - 8259 PIC 中断控制器、约 100 Hz 的 PIT 定时器和 PS/2 键盘 IRQ1。
 - BIOS E820 内存地图、4 KiB 物理页分配、四级虚拟页映射及按需分配的内核堆。
 - PIT 抢占式时间片轮转、独立任务栈、任务休眠及退出回收，最多 14 个后台任务。
-- 独立用户页表、TSS 内核栈切换、10 个系统调用、用户内存页的申请与释放、父子进程创建和阻塞等待。
+- 独立用户页表、TSS 内核栈切换、15 个系统调用、用户内存页的申请与释放、父子进程创建和阻塞等待。
+- 每个用户进程拥有独立文件描述符表，提供 `open`、`read`、`close`、`seek` 和终端写入接口。
 - XuraFS 支持多级目录、文本文件、双份目录校验和持久化存储。
 - 从硬盘加载静态 ELF64 程序，提供 `hello.elf` 和 `pid.elf` 两个示例。
 - 交互式 Shell 支持目录切换、历史记录、行编辑、文本重定向和直接执行 ELF 程序。
@@ -32,9 +33,13 @@ XuraOS 是一个从零开发的 x86-64 操作系统项目，可从 ISO 启动并
 
 了解第一个用户程序如何请求内核打印文字，请阅读 [用户态和系统调用入门](docs/USER.md)。
 
-了解如何用 GCC 编译并运行第一个 C 用户程序，请阅读 [用户态 C 运行环境](docs/C_RUNTIME.md)。
+了解如何用 GCC 编译并运行 C 用户程序，以及如何读取 XuraFS 文件，请阅读 [用户态 C 运行环境](docs/C_RUNTIME.md)。
+
+了解每个进程如何打开文件、维护偏移量并读取数据，请阅读 [用户态文件描述符](docs/FILE_DESCRIPTORS.md)。
 
 了解目录项、扇区偏移和 ELF 如何进入用户空间，请阅读 [文件系统与 ELF 加载入门](docs/FILESYSTEM.md)。
+
+了解用户程序如何跨越多个页面加载，以及代码段和数据段权限如何设置，请阅读 [多页 ELF 加载](docs/ELF_LOADING.md)。
 
 从目录切换、文件复制到直接执行程序，请阅读 [基础 Shell 入门](docs/SHELL.md)。
 
@@ -56,7 +61,7 @@ python build.py --toolchain "D:\software\clion\CLion 2024.1.6\bin\mingw\bin"
 
 产物：
 
-- `build/xuraos-0.9.0-x86_64.iso` — 64 位可启动安装镜像。
+- `build/xuraos-0.12.0-x86_64.iso` — 64 位可启动安装镜像。
 - `build/xuraos-floppy.img` — 原始引导软盘镜像。
 
 ## 在 QEMU 中安装
@@ -65,7 +70,7 @@ python build.py --toolchain "D:\software\clion\CLion 2024.1.6\bin\mingw\bin"
 
 ```powershell
 qemu-img create -f raw build/xuraos-disk.img 64M
-qemu-system-x86_64 -machine pc -cpu qemu64 -m 32M -drive "file=build/xuraos-disk.img,format=raw,if=ide,index=0" -cdrom build/xuraos-0.9.0-x86_64.iso -boot d
+qemu-system-x86_64 -machine pc -cpu qemu64 -m 32M -drive "file=build/xuraos-disk.img,format=raw,if=ide,index=0" -cdrom build/xuraos-0.12.0-x86_64.iso -boot d
 ```
 
 进入 XuraOS 命令行后，输入：
@@ -168,4 +173,4 @@ python tests/shell.py
 
 下一阶段先完善进程生命周期、阻塞等待和事件唤醒，支持用户进程启动并等待子进程。开发顺序、接口和验收条件见 [后续开发路线](docs/ROADMAP.md)。
 
-目前内核在单核 x86-64 长模式下运行，启动后根据 E820 扩展恒等映射，物理地址管理上限为 64 GiB，内核堆最大为 64 MiB。PS/2 键盘和 PIT 使用中断，串口和 IDE 磁盘继续采用轮询方式。ISO 支持 64 位 CPU 的传统 BIOS 启动，已在 QEMU 和 VMware Workstation 的 IDE 虚拟磁盘环境中验证。当前用户程序由内核加载，独立地址空间中最多可动态申请 16 个 4 KiB 页。当前文件系统支持 15 个目录项和每文件最多 4 KiB。
+目前内核在单核 x86-64 长模式下运行，启动后根据 E820 扩展恒等映射，物理地址管理上限为 64 GiB，内核堆最大为 64 MiB。PS/2 键盘和 PIT 使用中断，串口和 IDE 磁盘继续采用轮询方式。ISO 支持 64 位 CPU 的传统 BIOS 启动，已在 QEMU 和 VMware Workstation 的 IDE 虚拟磁盘环境中验证。当前用户程序由内核加载，独立地址空间中最多可动态申请 16 个 4 KiB 页。当前文件系统支持 15 个目录项和每文件最多 8 KiB。

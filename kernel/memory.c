@@ -359,11 +359,13 @@ int user_nx_enabled(void) {
 /* The shared kernel subtree is supervisor-only. Each user root owns a
    separate PML4[1] subtree, with a read-only image and two writable pages. */
 u64 user_space_create(const struct executable *image) {
-    if (!image->code_size || image->code_size > PAGE_SIZE || image->data_size > PAGE_SIZE)
+    if (!image->count)
         return 0;
-    u64 frames[7];
+    u64 frames[4 + EXECUTABLE_SEGMENTS * 8 + USER_HEAP_PAGES];
     unsigned count = 0;
-    while (count < 7) {
+    u64 mapped[EXECUTABLE_SEGMENTS * 8] = {0};
+    unsigned mapped_count = 0;
+    while (count < 4) {
         u64 page = pmm_alloc_page();
         if (!page) {
             while (count)
@@ -382,14 +384,41 @@ u64 user_space_create(const struct executable *image) {
     root[1] = frames[1] | flags;
     pdpt[0] = frames[2] | flags;
     pd[0] = frames[3] | flags;
-    pt[0] = frames[4] | PAGE_PRESENT | PAGE_USER;
-    pt[1] = frames[5] | flags | user_data_flags;
-    pt[3] = frames[6] | flags | user_data_flags;
-    for (u64 i = 0; i < image->code_size; i++)
-        ((u8 *)frames[4])[i] = image->code[i];
-    for (u64 i = 0; i < image->data_size; i++)
-        ((u8 *)frames[5])[i] = image->data[i];
+    for (unsigned segment = 0; segment < image->count; segment++) {
+        const struct executable_segment *s = &image->segments[segment];
+        unsigned pages = (unsigned)((s->memsz + PAGE_SIZE - 1) / PAGE_SIZE);
+        u64 page_flags = PAGE_PRESENT | PAGE_USER;
+        if (s->flags & 2)
+            page_flags |= PAGE_WRITABLE | user_data_flags;
+        for (unsigned page = 0; page < pages; page++) {
+            u64 physical = pmm_alloc_page();
+            if (!physical)
+                goto failed;
+            clear_page((u64 *)physical);
+            unsigned index = (unsigned)((s->address - USER_BASE) / PAGE_SIZE) + page;
+            if (index >= 4 + USER_HEAP_PAGES || (pt[index] & PAGE_PRESENT)) {
+                pmm_free_page(physical);
+                goto failed;
+            }
+            pt[index] = physical | page_flags;
+            mapped[mapped_count++] = physical;
+            u64 start = (u64)page * PAGE_SIZE;
+            for (u64 i = 0; i < PAGE_SIZE && start + i < s->filesz; i++)
+                ((u8 *)physical)[i] = s->data[start + i];
+        }
+    }
+    u64 stack = pmm_alloc_page();
+    if (!stack)
+        goto failed;
+    clear_page((u64 *)stack);
+    pt[3] = stack | flags | user_data_flags;
     return frames[0];
+failed:
+    for (unsigned i = 0; i < mapped_count; i++)
+        pmm_free_page(mapped[i]);
+    for (unsigned i = 0; i < count; i++)
+        pmm_free_page(frames[i]);
+    return 0;
 }
 
 static u64 *user_table(u64 entry) {

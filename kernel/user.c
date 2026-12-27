@@ -48,8 +48,11 @@ extern const u8 user_image[], user_image_end[];
 int user_load(struct user_process *process, struct interrupt_frame *frame, u64 mode, u64 argument) {
     *process = (struct user_process){.result.fault = WAIT_NO_FAULT};
     const struct executable probe = {
-        .code = user_image, .code_size = (u64)user_image_end - (u64)user_image,
-        .entry = USER_BASE
+        .segments = {{.data = user_image, .address = USER_BASE,
+                      .filesz = (u64)user_image_end - (u64)user_image,
+                      .memsz = (u64)user_image_end - (u64)user_image,
+                      .flags = 5}},
+        .count = 1, .entry = USER_BASE
     };
     const struct executable *image = mode == USER_ELF ? (const struct executable *)argument : &probe;
     process->root = user_space_create(image);
@@ -80,7 +83,11 @@ u64 user_write(u64 root, u64 address, u64 size) {
 }
 
 static u64 load_program(const char *path, int report) {
-    static u8 file[FS_FILE_SIZE];
+    static u8 *file;
+    if (!file)
+        file = kmalloc(FS_FILE_SIZE);
+    if (!file)
+        return 0;
     if (!disk_try_lock())
         return 0;
     int size = fs_read(path, file, report);
