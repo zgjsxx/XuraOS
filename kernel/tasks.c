@@ -11,13 +11,19 @@
 #define STACK_REGION 0x3000000000ull
 #define STACK_STRIDE (STACK_SIZE + PAGE_SIZE)
 #define IDLE_SLOT (TASK_COUNT - 1)
-#define FILE_DESCRIPTOR_COUNT 4u
-#define FILE_READ_CHUNK 512u
+#define FILE_DESCRIPTOR_COUNT 8u
+#define FILE_READ_CHUNK 256u
+#define PIPE_COUNT 4u
+
+enum descriptor_kind { DESCRIPTOR_FILE, DESCRIPTOR_PIPE_READ, DESCRIPTOR_PIPE_WRITE };
+struct pipe_buffer { int used; unsigned read, write, count; u8 data[FILE_READ_CHUNK]; };
 
 struct file_handle {
     int used;
     u64 offset;
     u16 file_id;
+    u8 kind;
+    u8 pipe_id;
 };
 
 enum task_state { UNUSED, READY, RUNNING, SLEEPING, BLOCKED, EXITED, ZOMBIE };
@@ -45,7 +51,8 @@ static u64 next_id = 2;
 static u64 context_switches;
 static int initialized;
 static u8 descriptor_buffer[FILE_READ_CHUNK];
-static char descriptor_path[SPAWN_PATH_MAX + 1];
+static char descriptor_path[64];
+static struct pipe_buffer *pipes;
 static void reap_exited(void);
 static u64 stack_base(unsigned slot);
 static void release_stack(unsigned slot, unsigned pages);
@@ -369,7 +376,8 @@ static int copy_user_cstring(u64 root, u64 address, char *destination, unsigned 
 
 static int open_file(struct task *task, struct user_process *process,
                      u64 address, u64 length) {
-    if (!copy_user_path(process, address, length, descriptor_path) ||
+    if (length >= sizeof(descriptor_path) ||
+        !copy_user_path(process, address, length, descriptor_path) ||
         !disk_try_lock())
         return -1;
     int file_id = fs_file_id(descriptor_path);
@@ -382,6 +390,43 @@ static int open_file(struct task *task, struct user_process *process,
             task->files[fd].offset = 0;
             task->files[fd].file_id = (u16)file_id;
             return (int)fd;
+        }
+    }
+    return -1;
+}
+
+static int allocate_fd(struct task *task, enum descriptor_kind kind, unsigned pipe_id) {
+    for (unsigned fd = 3; fd < FILE_DESCRIPTOR_COUNT; fd++) {
+        if (!task->files[fd].used) {
+            task->files[fd] = (struct file_handle){.used = 1, .kind = kind,
+                                                   .pipe_id = (u8)pipe_id};
+            return (int)fd;
+        }
+    }
+    return -1;
+}
+
+static int create_pipe(struct task *task, struct user_process *process, u64 address) {
+    if (!pipes)
+        pipes = kmalloc(sizeof(struct pipe_buffer) * PIPE_COUNT);
+    if (!pipes)
+        return -1;
+    int read_fd = -1, write_fd = -1;
+    for (unsigned i = 0; i < PIPE_COUNT; i++) {
+        if (!pipes[i].used) {
+            pipes[i] = (struct pipe_buffer){.used = 1};
+            read_fd = allocate_fd(task, DESCRIPTOR_PIPE_READ, i);
+            write_fd = allocate_fd(task, DESCRIPTOR_PIPE_WRITE, i);
+            if (read_fd >= 0 && write_fd >= 0) {
+                int descriptors[2] = {read_fd, write_fd};
+                if (user_copy_to(process->root, address, (const u8 *)descriptors,
+                                 sizeof(descriptors)))
+                    return 0;
+            }
+            if (read_fd >= 0) task->files[read_fd].used = 0;
+            if (write_fd >= 0) task->files[write_fd].used = 0;
+            pipes[i] = (struct pipe_buffer){0};
+            return -1;
         }
     }
     return -1;
@@ -403,6 +448,20 @@ static u64 read_file(struct task *task, struct user_process *process,
                    ? sizeof(value) : (u64)-1;
     }
     if (fd < 3)
+        return (u64)-1;
+    if (task->files[fd].kind == DESCRIPTOR_PIPE_READ) {
+        struct pipe_buffer *pipe = &pipes[task->files[fd].pipe_id];
+        unsigned count = pipe->count < size ? pipe->count : (unsigned)size;
+        for (unsigned i = 0; i < count; i++) {
+            descriptor_buffer[i] = pipe->data[pipe->read];
+            pipe->read = (pipe->read + 1) % FILE_READ_CHUNK;
+        }
+        pipe->count -= count;
+        if (!user_copy_to(process->root, address, descriptor_buffer, count))
+            return (u64)-1;
+        return count;
+    }
+    if (task->files[fd].kind == DESCRIPTOR_PIPE_WRITE)
         return (u64)-1;
     if (!disk_try_lock())
         return (u64)-1;
@@ -447,6 +506,20 @@ struct interrupt_frame *task_user_interrupt(struct interrupt_frame *frame) {
                    frame->rdi >= 3 && task->files[frame->rdi].used &&
                    frame->rdx && frame->rdx <= FILE_READ_CHUNK &&
                    user_copy_from(process->root, descriptor_buffer, frame->rsi, frame->rdx) &&
+                   task->files[frame->rdi].kind == DESCRIPTOR_PIPE_WRITE) {
+            struct pipe_buffer *pipe = &pipes[task->files[frame->rdi].pipe_id];
+            unsigned available = FILE_READ_CHUNK - pipe->count;
+            unsigned count = available < frame->rdx ? available : (unsigned)frame->rdx;
+            for (unsigned i = 0; i < count; i++) {
+                pipe->data[pipe->write] = descriptor_buffer[i];
+                pipe->write = (pipe->write + 1) % FILE_READ_CHUNK;
+            }
+            pipe->count += count;
+            frame->rax = count;
+        } else if (task->files && frame->rdi < FILE_DESCRIPTOR_COUNT &&
+                   frame->rdi >= 3 && task->files[frame->rdi].used &&
+                   frame->rdx && frame->rdx <= FILE_READ_CHUNK &&
+                   user_copy_from(process->root, descriptor_buffer, frame->rsi, frame->rdx) &&
                    disk_try_lock()) {
             int count = fs_write_id_at(task->files[frame->rdi].file_id,
                                        descriptor_buffer,
@@ -473,6 +546,20 @@ struct interrupt_frame *task_user_interrupt(struct interrupt_frame *frame) {
         if (frame->rdi >= 3 && frame->rdi < FILE_DESCRIPTOR_COUNT &&
             task->files[frame->rdi].used && frame->rsi <= FS_FILE_SIZE) {
             task->files[frame->rdi].offset = frame->rsi;
+            frame->rax = frame->rsi;
+        } else {
+            frame->rax = (u64)-1;
+        }
+        return frame;
+    case SYS_PIPE:
+        frame->rax = create_pipe(task, process, frame->rdi);
+        return frame;
+    case SYS_DUP2:
+        if (task->files && frame->rdi < FILE_DESCRIPTOR_COUNT &&
+            task->files[frame->rdi].used &&
+            frame->rsi < FILE_DESCRIPTOR_COUNT) {
+            task->files[frame->rsi] = task->files[frame->rdi];
+            task->files[frame->rsi].used = 1;
             frame->rax = frame->rsi;
         } else {
             frame->rax = (u64)-1;

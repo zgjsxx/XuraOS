@@ -169,6 +169,39 @@ static void run_program(const char *path) {
         puts("Program terminated by exception.");
 }
 
+static void run_redirected(char *command) {
+    char *separator = command;
+    while (*separator && *separator != '>')
+        separator++;
+    if (!*separator) {
+        run_program(command);
+        return;
+    }
+    *separator++ = 0;
+    while (*separator == ' ')
+        separator++;
+    char *end = separator;
+    while (*end && *end != ' ')
+        end++;
+    *end = 0;
+    long long child = fork();
+    if (child < 0) {
+        puts("Unable to start program.");
+        return;
+    }
+    if (child == 0) {
+        int fd = open(separator, 1);
+        if (fd < 0 || dup2(fd, 1) < 0)
+            _exit(127);
+        close(fd);
+        if (exec(command) < 0)
+            _exit(127);
+        _exit(127);
+    }
+    struct user_wait_result result;
+    waitpid(child, &result);
+}
+
 int main(void) {
     char line[256];
     for (;;) {
@@ -184,7 +217,10 @@ int main(void) {
         } else if (equal(line, "exit")) {
             return 0;
         } else if (starts(line, "run ")) {
-            run_program(line + 4);
+            if (line[4] && line[4] != ' ' && line[4] != '\t')
+                run_redirected(line + 4);
+            else
+                run_program(line + 4);
         } else if (!command(line)) {
             puts("Unknown command. Type 'help'.");
         }

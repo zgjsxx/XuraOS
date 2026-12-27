@@ -22,6 +22,8 @@ long long exec(const char *path);
 long long execve(const char *path, const char *const argv[], const char *const envp[]);
 long long waitpid(long long pid, void *result);
 long long fork(void);
+int pipe(int descriptors[2]);
+int dup2(int old_fd, int new_fd);
 int open(const char *path, int flags);
 long long read(int fd, void *buffer, usize size);
 long long fd_write(int fd, const void *buffer, usize size);

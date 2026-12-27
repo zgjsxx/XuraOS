@@ -27,6 +27,8 @@
 #define SYS_EXEC 20
 #define SYS_FORK 21
 #define SYS_EXECVE 22
+#define SYS_PIPE 23
+#define SYS_DUP2 24
 #define WAIT_NO_FAULT 0xffffffffffffffff
 #define SPAWN_PATH_MAX 255
 

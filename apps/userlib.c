@@ -86,6 +86,14 @@ long long fork(void) {
     return syscall1(SYS_FORK, 0);
 }
 
+int pipe(int descriptors[2]) {
+    return (int)syscall1(SYS_PIPE, (long long)(unsigned long long)descriptors);
+}
+
+int dup2(int old_fd, int new_fd) {
+    return (int)syscall2(SYS_DUP2, old_fd, new_fd);
+}
+
 int open(const char *path, int flags) {
     (void)flags;
     return (int)syscall2(SYS_OPEN, (long long)(unsigned long long)path,
