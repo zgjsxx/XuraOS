@@ -46,6 +46,8 @@ void console_poll_input(void) {
     u64 flags = irq_save();
     while (inb(COM1 + 5) & 1) {
         u8 c = inb(COM1);
+        if (c == 3 && task_console_interrupt())
+            continue;
         u8 next = (u8)(serial_head + 1);
         if (next != serial_tail) {
             serial_input[serial_head] = c;
@@ -216,7 +218,7 @@ static int serial_key(u8 c) {
     return c == '\r' ? '\n' : c == 127 ? '\b' : c;
 }
 
-int console_key(void) {
+int console_decode_scancode(u8 code) {
     static const char keys[128] = {
         [2]='1', [3]='2', [4]='3', [5]='4', [6]='5', [7]='6',
         [8]='7', [9]='8', [10]='9', [11]='0', [12]='-', [13]='=',
@@ -235,20 +237,6 @@ int console_key(void) {
         [51]='<', [52]='>', [53]='?'
     };
     static u8 shifts, caps, extended, control;
-    console_poll_input();
-    if (serial_tail != serial_head)
-        return serial_key(serial_input[serial_tail++]);
-    int scancode;
-    if (interrupts_keyboard_active()) {
-        scancode = interrupts_keyboard_read();
-        if (!scancode)
-            return 0;
-    } else {
-        if (!(inb(0x64) & 1))
-            return 0;
-        scancode = inb(0x60);
-    }
-    u8 code = (u8)scancode;
     if (code == 0xe0 || code == 0xe1) {
         extended = code;
         return 0;
@@ -294,6 +282,13 @@ int console_key(void) {
     else if (shifts && shifted[code])
         c = shifted[code];
     return c;
+}
+
+int console_key(void) {
+    console_poll_input();
+    if (serial_tail != serial_head)
+        return serial_key(serial_input[serial_tail++]);
+    return interrupts_keyboard_read();
 }
 
 /* Installation confirmations never use shell history. */
@@ -396,7 +391,6 @@ done:
     kfree(backup);
 }
 
-static void install(void) __attribute__((unused));
 static void install(void) {
     const u8 *payload = (const u8 *)0x20000;
     u8 sector[512];
@@ -459,7 +453,6 @@ static void install(void) {
     print("Installation complete. Detach the ISO and boot the IDE disk.\n");
 }
 
-static void note(const char *value) __attribute__((unused));
 static void note(const char *value) {
     u8 sector[512];
     if (boot_drive != 0x80 || ata_identify() <= NOTE_SECTOR ||
@@ -486,35 +479,25 @@ static void note(const char *value) {
     }
 }
 
-static void help(void) __attribute__((unused));
-static void help(void) {
-    print("help  version  clear  history  pwd  cd [path]  ls [path]\n");
-    print("echo <text>     Print text, or use > and >> to write files\n");
-    print("disk            Detect primary IDE storage\n");
-    print("install         Install or reinstall XuraOS on the primary IDE disk\n");
-    print("note [text]     Read or save a persistent note\n");
-    print("irq             Show timer and keyboard interrupt counts\n");
-    print("uptime          Show time since boot\n");
-    print("mem             Show physical memory statistics\n");
-    print("memmap          Show the BIOS E820 memory map\n");
-    print("memtest         Test PMM, VMM and the kernel heap\n");
-    print("tasks           List kernel tasks and CPU ticks\n");
-    print("spawn           Start a background demo task\n");
-    print("tasktest        Test preemption, sleep and task cleanup\n");
-    print("Up/Down: history   Left/Right: edit   Ctrl+C: cancel input\n");
-    print("cp <src> <dst>  Copy a file\n");
-    print("mkdir <path>    Create a directory\n");
-    print("write <path> <text>  Save a text file\n");
-    print("cat <path>      Read a text file\n");
-    print("rm <path>       Remove a file or empty directory\n");
-    print("run [path]      Run an ELF64 program (default: hello.elf)\n");
-    print("./program       Run a file in the current directory\n");
-    print("usertest        Test user isolation and system calls\n");
-    print("proctest        Test process creation, waiting and cleanup\n");
-    print("break           Test a recoverable breakpoint exception\n");
-    print("fault <kind>    Test a fatal exception (divide, ud, page)\n");
-    print("reboot          Restart the PC\n");
-    print("shutdown        Power off a QEMU PC\n");
+/* Called by the user Shell with the IDE lock held. */
+int kernel_storage_command(char *line) {
+    if (equal(line, "install"))
+        install();
+    else if (equal(line, "note") || starts_with(line, "note "))
+        note(line[4] ? line + 5 : 0);
+    else if (equal(line, "disk")) {
+        u32 capacity = ata_identify();
+        if (capacity) {
+            print("Primary IDE disk: ");
+            print_number(capacity / 2048);
+            print(" MiB\n");
+        } else {
+            print("No primary IDE disk.\n");
+        }
+    } else {
+        return 0;
+    }
+    return 1;
 }
 
 void kernel_main(u32 drive) {
@@ -537,117 +520,8 @@ void kernel_main(u32 drive) {
     print("User mode ready: Ring 3 and int 0x81\n");
     fs_mount(drive);
     print("Type 'help' for commands.\n\n");
-    user_run("/shell.elf");
+    user_run("/builtin/shell.elf");
     print("User Shell exited. System halted.\n");
     for (;;)
         __asm__ volatile ("cli; hlt");
-    /* The old Ring 0 shell loop remains below for reference during migration. */
-    /*
-    for (;;) {
-        fs_prompt();
-        shell_read(input);
-        char *line = shell_command(input);
-        if (equal(line, "help"))
-            help();
-        else if (equal(line, "version"))
-            print("XuraOS 0.12.0 (x86-64 long mode)\n");
-        else if (equal(line, "clear"))
-            clear();
-        else if (equal(line, "history"))
-            shell_history();
-        else if (equal(line, "echo"))
-            print("\n");
-        else if (starts_with(line, "echo ")) {
-            if (disk_try_lock()) {
-                fs_echo(line + 5);
-                disk_unlock();
-            }
-        }
-        else if (equal(line, "disk")) {
-            if (!disk_try_lock())
-                continue;
-            u32 capacity = ata_identify();
-            disk_unlock();
-            if (capacity) {
-                print("Primary IDE disk: ");
-                print_number(capacity / 2048);
-                print(" MiB\n");
-            } else
-                print("No primary IDE disk.\n");
-        } else if (equal(line, "install")) {
-            if (disk_try_lock()) {
-                install();
-                disk_unlock();
-            }
-        } else if (equal(line, "note") || starts_with(line, "note ")) {
-            if (disk_try_lock()) {
-                note(line[4] ? line + 5 : 0);
-                disk_unlock();
-            }
-        }
-        else if (equal(line, "irq")) {
-            print("IRQ0 timer ticks: ");
-            print_number(interrupts_ticks());
-            print("\nIRQ1 keyboard interrupts: ");
-            print_number(interrupts_keyboard_count());
-            print(interrupts_keyboard_active() ? "\nKeyboard input: interrupt driven\n"
-                                               : "\nKeyboard input: polling\n");
-        } else if (equal(line, "uptime")) {
-            print("Uptime: ");
-            print_number(interrupts_ticks() / TIMER_HZ);
-            print(" seconds\n");
-        } else if (equal(line, "mem")) {
-            memory_print_stats();
-        } else if (equal(line, "memmap")) {
-            memory_print_map();
-        } else if (equal(line, "memtest")) {
-            memory_selftest();
-        } else if (equal(line, "tasks")) {
-            task_list();
-        } else if (equal(line, "spawn")) {
-            task_spawn_demo();
-        } else if (equal(line, "tasktest")) {
-            task_selftest();
-        } else if (equal(line, "run")) {
-            user_run("/hello.elf");
-        } else if (starts_with(line, "run ")) {
-            char *path = line + 4;
-            while (*path == ' ')
-                path++;
-            user_run(path);
-        } else if (starts_with(line, "./") || starts_with(line, "../") || *line == '/') {
-            user_run(line);
-        } else if (equal(line, "usertest")) {
-            user_selftest();
-        } else if (equal(line, "proctest")) {
-            process_selftest();
-        } else if (equal(line, "break")) {
-            __asm__ volatile ("int3");
-            print("Breakpoint returned.\n");
-        } else if (equal(line, "fault divide")) {
-            __asm__ volatile ("xor %%edx, %%edx; mov $1, %%eax; divl %%edx"
-                              : : : "rax", "rdx", "cc");
-        } else if (equal(line, "fault ud")) {
-            __asm__ volatile ("ud2");
-        } else if (equal(line, "fault page")) {
-            __asm__ volatile ("movb $0, (%0)" : : "r"(VMM_FAULT_ADDRESS) : "memory");
-        } else if (equal(line, "reboot")) {
-            for (u32 i = 0; i < 100000; i++) {
-                if (!(inb(0x64) & 2)) {
-                    outb(0x64, 0xfe);
-                    break;
-                }
-            }
-        } else if (equal(line, "shutdown")) {
-            outw(0x604, 0x2000);
-            print("Power-off unavailable. System halted.\n");
-            for (;;)
-                __asm__ volatile ("cli; hlt");
-        } else if (*line && disk_try_lock()) {
-            if (!fs_command(line))
-                print("Unknown command. Try 'help'.\n");
-            disk_unlock();
-        }
-    }
-    */
 }

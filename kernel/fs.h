@@ -7,6 +7,7 @@
 
 void fs_mount(u32 drive);
 int fs_command(char *line);
+int fs_read_program(const char *path, u8 *buffer, int report);
 int fs_read(const char *path, u8 *buffer, int report);
 int fs_read_at(const char *path, u8 *buffer, unsigned offset, unsigned size);
 int fs_file_id(const char *path);

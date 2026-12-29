@@ -40,7 +40,7 @@ extern const u64 interrupt_stub_table[IDT_ENTRIES];
 static struct idt_gate idt[IDT_ENTRIES] __attribute__((aligned(16)));
 static volatile u64 timer_ticks;
 static volatile u64 keyboard_interrupts;
-static volatile u8 keyboard_buffer[256];
+static volatile u16 keyboard_buffer[256];
 static volatile u8 keyboard_head, keyboard_tail;
 static int keyboard_active;
 
@@ -144,16 +144,20 @@ static int ps2_init(void) {
     return ps2_command(0xae);
 }
 
-static void keyboard_irq(void) {
-    keyboard_interrupts++;
+static void keyboard_poll(void) {
     for (unsigned i = 0; i < 256; i++) {
         u8 status = inb(PS2_STATUS);
         if (!(status & 1))
             break;
         u8 code = inb(PS2_DATA);
+        if (status & 0x20)
+            continue;
+        int key = console_decode_scancode(code);
+        if (!key || (key == 3 && task_console_interrupt()))
+            continue;
         u8 next = (u8)(keyboard_head + 1);
-        if (!(status & 0x20) && next != keyboard_tail) {
-            keyboard_buffer[keyboard_head] = code;
+        if (next != keyboard_tail) {
+            keyboard_buffer[keyboard_head] = (u16)key;
             keyboard_head = next;
         }
     }
@@ -162,9 +166,9 @@ static void keyboard_irq(void) {
 int interrupts_keyboard_read(void) {
     if (keyboard_head == keyboard_tail)
         return 0;
-    u8 code = keyboard_buffer[keyboard_tail];
+    int key = keyboard_buffer[keyboard_tail];
     keyboard_tail++;
-    return code;
+    return key;
 }
 
 int interrupts_keyboard_active(void) {
@@ -234,8 +238,12 @@ struct interrupt_frame *interrupt_dispatch(struct interrupt_frame *frame) {
         if (irq == 0) {
             timer_ticks++;
             console_poll_input();
-        } else if (irq == 1)
-            keyboard_irq();
+            if (!keyboard_active)
+                keyboard_poll();
+        } else if (irq == 1) {
+            keyboard_interrupts++;
+            keyboard_poll();
+        }
         pic_eoi(irq);
         return irq == 0 ? task_on_tick(frame, timer_ticks) : frame;
     }

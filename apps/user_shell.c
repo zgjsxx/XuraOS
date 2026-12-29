@@ -7,6 +7,7 @@ static void prompt(void) {
 static void help(void) {
     puts("help  ls  cat  cd  pwd  mkdir  write  rm  echo");
     puts("run <program>  exit");
+    puts("disk  install  note [text]");
 }
 
 static int equal(const char *a, const char *b) {
@@ -148,6 +149,20 @@ static int read_line(char *line) {
     }
 }
 
+static void wait_job(long long first, long long second, int pipeline) {
+    long long status = syscall2(SYS_WAIT_FOREGROUND, first, second);
+    if (status < 0)
+        puts("Unable to wait for program.");
+    else if (status == FOREGROUND_INTERRUPTED)
+        puts("^C");
+    else if (status && pipeline)
+        puts("Pipeline stage failed.");
+    else if (status & FOREGROUND_FAULT)
+        puts("Program terminated by exception.");
+    else if (status)
+        puts("Program exited with failure.");
+}
+
 static void run_program(const char *path) {
     long long pid = fork();
     if (pid < 0) {
@@ -160,13 +175,7 @@ static void run_program(const char *path) {
         for (;;)
             syscall1(SYS_SLEEP, 1000000);
     }
-    struct user_wait_result result;
-    if (waitpid(pid, &result) < 0) {
-        puts("Unable to wait for program.");
-        return;
-    }
-    if (result.fault != WAIT_NO_FAULT)
-        puts("Program terminated by exception.");
+    wait_job(pid, 0, 0);
 }
 
 static void run_redirected(char *command) {
@@ -198,8 +207,20 @@ static void run_redirected(char *command) {
             _exit(127);
         _exit(127);
     }
-    struct user_wait_result result;
-    waitpid(child, &result);
+    wait_job(child, 0, 0);
+}
+
+static long long start_pipeline_stage(const char *path, const int descriptors[2], int target) {
+    long long child = fork();
+    if (!child) {
+        if (dup2(descriptors[target], target) < 0)
+            _exit(127);
+        close(descriptors[0]);
+        close(descriptors[1]);
+        exec(path);
+        _exit(127);
+    }
+    return child;
 }
 
 static void run_pipeline(char *command) {
@@ -211,32 +232,14 @@ static void run_pipeline(char *command) {
     char *right = separator + 7;
     int descriptors[2];
     if (pipe(descriptors) < 0) { puts("Unable to create pipe."); return; }
-    long long first = fork();
-    if (first == 0) {
-        dup2(descriptors[1], 1); close(descriptors[0]); close(descriptors[1]);
-        if (exec(command) < 0)
-            _exit(127);
-        _exit(127);
-    }
-    long long second = fork();
-    if (second == 0) {
-        dup2(descriptors[0], 0); close(descriptors[0]); close(descriptors[1]);
-        if (exec(right) < 0)
-            _exit(127);
-        _exit(127);
-    }
-    close(descriptors[0]); close(descriptors[1]);
-    struct user_wait_result result;
-    int first_done = first < 0, second_done = second < 0;
-    unsigned attempts = 0;
-    while ((!first_done || !second_done) && attempts++ < 10000) {
-        if (!first_done && waitpid_poll(first, &result) >= 0)
-            first_done = 1;
-        if (!second_done && waitpid_poll(second, &result) >= 0)
-            second_done = 1;
-        if (!first_done || !second_done)
-            syscall1(SYS_YIELD, 0);
-    }
+    long long first = start_pipeline_stage(command, descriptors, 1);
+    long long second = first < 0 ? -1 : start_pipeline_stage(right, descriptors, 0);
+    close(descriptors[0]);
+    close(descriptors[1]);
+    if (first < 0 || second < 0)
+        puts("Unable to start pipeline.");
+    if (first > 0)
+        wait_job(first, second > 0 ? second : 0, 1);
 }
 
 int main(void) {

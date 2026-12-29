@@ -42,3 +42,8 @@ c_pipe_producer_elf_end:
 c_pipe_consumer_elf:
     .incbin "c_pipe_consumer.elf"
 c_pipe_consumer_elf_end:
+
+.global c_hold_elf, c_hold_elf_end
+c_hold_elf:
+    .incbin "c_hold.elf"
+c_hold_elf_end:

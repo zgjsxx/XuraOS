@@ -30,6 +30,10 @@
 #define SYS_PIPE 23
 #define SYS_DUP2 24
 #define SYS_WAIT_POLL 25
+#define SYS_WAIT_FOREGROUND 26
+#define FOREGROUND_FAILED 1
+#define FOREGROUND_FAULT 2
+#define FOREGROUND_INTERRUPTED 4
 #define WAIT_NO_FAULT 0xffffffffffffffff
 #define SPAWN_PATH_MAX 255
 

@@ -30,27 +30,45 @@ _Static_assert(sizeof(struct entry) == 32 && sizeof(struct directory) == 512,
 _Static_assert(FS_START + 2 + SLOT_COUNT * 2 * BLOCK_SECTORS == FS_END_LBA,
                "Incorrect filesystem size");
 
-extern const u8 hello_elf[], hello_elf_end[], pid_elf[], pid_elf_end[];
-extern const u8 parent_elf[], parent_elf_end[], c_hello_elf[], c_hello_elf_end[];
-extern const u8 c_file_elf[], c_file_elf_end[], c_message_txt[], c_message_txt_end[];
-extern const u8 c_large_elf[], c_large_elf_end[];
-extern const u8 user_shell_elf[], user_shell_elf_end[];
-extern const u8 c_fork_elf[], c_fork_elf_end[];
-extern const u8 c_args_elf[], c_args_elf_end[], c_exec_args_elf[], c_exec_args_elf_end[];
-extern const u8 c_pipe_producer_elf[], c_pipe_producer_elf_end[];
-extern const u8 c_pipe_consumer_elf[], c_pipe_consumer_elf_end[];
+#define BUNDLED_FILES(X) \
+    X(hello_elf, "hello.elf") \
+    X(pid_elf, "pid.elf") \
+    X(parent_elf, "parent.elf") \
+    X(c_hello_elf, "c_hello.elf") \
+    X(c_file_elf, "c_file.elf") \
+    X(c_message_txt, "c_message.txt") \
+    X(c_large_elf, "c_large.elf") \
+    X(user_shell_elf, "shell.elf") \
+    X(c_args_elf, "c_args.elf") \
+    X(c_exec_args_elf, "c_exec_args.elf") \
+    X(c_pipe_producer_elf, "c_pipe_producer.elf") \
+    X(c_pipe_consumer_elf, "c_pipe_consumer.elf") \
+    X(c_hold_elf, "c_hold.elf")
+
+#define DECLARE_IMAGE(symbol, name) extern const u8 symbol[], symbol##_end[];
+BUNDLED_FILES(DECLARE_IMAGE)
+#undef DECLARE_IMAGE
+
+#define IMAGE_RANGE(symbol, name) {symbol, symbol##_end},
+static const struct { const u8 *start, *end; } bundled[] = {
+    BUNDLED_FILES(IMAGE_RANGE)
+};
+#undef IMAGE_RANGE
+#define BUNDLED_COUNT (sizeof(bundled) / sizeof(bundled[0]))
+
+#define DIRECTORY_ENTRY(symbol, filename) {.name = filename, .kind = FILE_KIND},
+static const struct directory initial_directory = {
+    .magic = MAGIC, .reserved = {BLOCK_SECTORS},
+    .entries = {BUNDLED_FILES(DIRECTORY_ENTRY)}
+};
+#undef DIRECTORY_ENTRY
+#undef BUNDLED_FILES
+
 static struct directory directory;
 static int live, mounted;
 static unsigned active, cwd;
+static unsigned block_sectors = BLOCK_SECTORS;
 static u8 *file_buffer;
-static const struct directory initial_directory = {.magic = MAGIC, .entries = {
-    {.name = "hello.elf", .kind = FILE_KIND}, {.name = "pid.elf", .kind = FILE_KIND},
-    {.name = "parent.elf", .kind = FILE_KIND}, {.name = "c_hello.elf", .kind = FILE_KIND},
-    {.name = "c_file.elf", .kind = FILE_KIND}, {.name = "c_message.txt", .kind = FILE_KIND},
-    {.name = "c_large.elf", .kind = FILE_KIND}, {.name = "shell.elf", .kind = FILE_KIND},
-    {.name = "c_args.elf", .kind = FILE_KIND}, {.name = "c_exec_args.elf", .kind = FILE_KIND},
-    {.name = "c_pipe_producer.elf", .kind = FILE_KIND}, {.name = "c_pipe_consumer.elf", .kind = FILE_KIND}
-}};
 
 static int valid_name(const char *name) {
     if (!*name || *name == '.')
@@ -109,12 +127,31 @@ static int valid_directory(struct directory *dir) {
     return 1;
 }
 
-static u32 file_lba(unsigned slot, unsigned bank) {
-    return FS_START + 2 + (2 * slot + bank) * BLOCK_SECTORS;
+static u32 file_lba(unsigned slot, unsigned bank, unsigned sectors) {
+    return FS_START + 2 + (2 * slot + bank) * sectors;
+}
+
+static int read_entry(const struct entry *entry, unsigned slot, unsigned sectors, u8 *buffer) {
+    if (entry->size > sectors * 512)
+        return -1;
+    u32 lba = file_lba(slot, entry->bank, sectors);
+    for (unsigned offset = 0; offset < entry->size; offset += 512)
+        if (!ata_read(lba++, buffer + offset))
+            return -1;
+    return entry->crc == disk_crc(buffer, entry->size) ? entry->size : -1;
+}
+
+static int matches_layout(const struct directory *dir, unsigned sectors) {
+    for (unsigned i = 0; i < SLOT_COUNT; i++)
+        if (dir->entries[i].kind == FILE_KIND &&
+            read_entry(&dir->entries[i], i, sectors, file_buffer) < 0)
+            return 0;
+    return 1;
 }
 
 /* Publish the next directory only after the new file data is durable. */
 static int commit(struct directory *next) {
+    next->reserved[0] = (u8)block_sectors;
     next->generation = directory.generation + 1;
     next->crc = directory_crc(next);
     if (!write_verified(FS_START + (active ^ 1), (const u8 *)next)) {
@@ -127,11 +164,13 @@ static int commit(struct directory *next) {
 }
 
 static int store(struct directory *next, unsigned slot, const u8 *data, unsigned size) {
+    if (size > block_sectors * 512)
+        return 0;
     struct entry *e = &next->entries[slot];
     e->bank ^= 1;
     e->size = (u16)size;
     e->crc = disk_crc(data, size);
-    u32 lba = file_lba(slot, e->bank);
+    u32 lba = file_lba(slot, e->bank, block_sectors);
     for (unsigned offset = 0; offset < size; offset += 512) {
         u8 sector[512] = {0};
         for (unsigned i = 0; i < 512 && offset + i < size; i++)
@@ -149,19 +188,11 @@ static int initialize(void) {
             return 0;
     }
     struct directory initial = initial_directory;
-    return store(&initial, 0, hello_elf, (unsigned)((u64)hello_elf_end - (u64)hello_elf)) &&
-           store(&initial, 1, pid_elf, (unsigned)((u64)pid_elf_end - (u64)pid_elf)) &&
-           store(&initial, 2, parent_elf, (unsigned)((u64)parent_elf_end - (u64)parent_elf)) &&
-           store(&initial, 3, c_hello_elf, (unsigned)((u64)c_hello_elf_end - (u64)c_hello_elf)) &&
-           store(&initial, 4, c_file_elf, (unsigned)((u64)c_file_elf_end - (u64)c_file_elf)) &&
-           store(&initial, 5, c_message_txt, (unsigned)((u64)c_message_txt_end - (u64)c_message_txt)) &&
-           store(&initial, 6, c_large_elf, (unsigned)((u64)c_large_elf_end - (u64)c_large_elf)) &&
-           store(&initial, 7, user_shell_elf, (unsigned)((u64)user_shell_elf_end - (u64)user_shell_elf)) &&
-           store(&initial, 8, c_args_elf, (unsigned)((u64)c_args_elf_end - (u64)c_args_elf)) &&
-           store(&initial, 9, c_exec_args_elf, (unsigned)((u64)c_exec_args_elf_end - (u64)c_exec_args_elf)) &&
-           store(&initial, 10, c_pipe_producer_elf, (unsigned)((u64)c_pipe_producer_elf_end - (u64)c_pipe_producer_elf)) &&
-           store(&initial, 11, c_pipe_consumer_elf, (unsigned)((u64)c_pipe_consumer_elf_end - (u64)c_pipe_consumer_elf)) &&
-           commit(&initial) && commit(&initial);
+    for (unsigned i = 0; i < BUNDLED_COUNT; i++)
+        if (!store(&initial, i, bundled[i].start,
+                   (unsigned)(bundled[i].end - bundled[i].start)))
+            return 0;
+    return commit(&initial) && commit(&initial);
 }
 
 void fs_mount(u32 drive) {
@@ -185,6 +216,18 @@ void fs_mount(u32 drive) {
     if (first || second) {
         active = !first || (second && (int)(copies[1].generation - copies[0].generation) > 0);
         directory = copies[active];
+        unsigned format = directory.reserved[0];
+        if (!format) {
+            /* Older directories lacked a layout field. Validate file data
+               at both strides before enabling writes to an existing disk. */
+            if (matches_layout(&directory, 8))
+                format = 8;
+            else if (matches_layout(&directory, BLOCK_SECTORS))
+                format = BLOCK_SECTORS;
+        }
+        if (format != 8 && format != BLOCK_SECTORS)
+            goto unavailable;
+        block_sectors = format;
     } else if (!initialize())
         goto unavailable;
     mounted = 1;
@@ -258,42 +301,44 @@ void fs_prompt(void) {
     print("> ");
 }
 
-static int read_id(unsigned id, u8 *buffer, int report) {
-    if (id == 0 || id > SLOT_COUNT || directory.entries[id - 1].kind != FILE_KIND)
-        return -1;
-    if (live) {
-        const u8 *start = id == 1 ? hello_elf : id == 2 ? pid_elf :
-                          id == 3 ? parent_elf : id == 4 ? c_hello_elf :
-                          id == 5 ? c_file_elf : id == 6 ? c_message_txt :
-                          id == 7 ? c_large_elf : id == 8 ? user_shell_elf :
-                          id == 9 ? c_args_elf : id == 10 ? c_exec_args_elf :
-                          id == 11 ? c_pipe_producer_elf : c_pipe_consumer_elf;
-        const u8 *end = id == 1 ? hello_elf_end : id == 2 ? pid_elf_end :
-                        id == 3 ? parent_elf_end : id == 4 ? c_hello_elf_end :
-                        id == 5 ? c_file_elf_end : id == 6 ? c_message_txt_end :
-                        id == 7 ? c_large_elf_end : id == 8 ? user_shell_elf_end :
-                        id == 9 ? c_args_elf_end : id == 10 ? c_exec_args_elf_end :
-                        id == 11 ? c_pipe_producer_elf_end : c_pipe_consumer_elf_end;
-        unsigned size = (unsigned)((u64)end - (u64)start);
-        for (unsigned i = 0; i < size; i++)
-            buffer[i] = start[i];
-        return (int)size;
+static int read_bundled(unsigned slot, u8 *buffer) {
+    unsigned size = (unsigned)(bundled[slot].end - bundled[slot].start);
+    for (unsigned i = 0; i < size; i++)
+        buffer[i] = bundled[slot].start[i];
+    return (int)size;
+}
+
+int fs_read_program(const char *path, u8 *buffer, int report) {
+    const char *prefix = "/builtin/";
+    const char *name = path;
+    while (*prefix && *prefix == *name) {
+        prefix++;
+        name++;
     }
-    const struct entry *e = &directory.entries[id - 1];
-    u32 lba = file_lba(id - 1, e->bank);
-    for (unsigned offset = 0; offset < e->size; offset += 512)
-        if (!ata_read(lba++, buffer + offset))
-            goto bad_file;
-    if (e->crc != disk_crc(buffer, e->size))
-        goto bad_file;
-    return e->size;
-bad_file:
+    if (*prefix)
+        return fs_read(path, buffer, report);
+    for (unsigned slot = 0; slot < BUNDLED_COUNT; slot++)
+        if (equal_name(name, initial_directory.entries[slot].name))
+            return read_bundled(slot, buffer);
     if (report)
-        print("File read or checksum failed.\n");
+        print("Bundled program not found.\n");
     return -1;
 }
 
+static int read_id(unsigned id, u8 *buffer, int report) {
+    if (id == 0 || id > SLOT_COUNT || directory.entries[id - 1].kind != FILE_KIND)
+        return -1;
+    if (live)
+        return read_bundled(id - 1, buffer);
+    int size = read_entry(&directory.entries[id - 1], id - 1, block_sectors, buffer);
+    if (size < 0 && report)
+        print("File read or checksum failed.\n");
+    return size;
+}
+
 int fs_file_id(const char *path) {
+    if (!live && !mounted)
+        return -1;
     char name[23];
     unsigned parent;
     int id = resolve(path, name, &parent);
@@ -334,8 +379,12 @@ int fs_read_at(const char *path, u8 *buffer, unsigned offset, unsigned size) {
 int fs_read_id_at(unsigned id, u8 *buffer, unsigned offset, unsigned size) {
     if (!size)
         return 0;
+    if (!live && !mounted)
+        return -1;
     int length = read_id(id, file_buffer, 0);
-    if (length < 0 || offset >= (unsigned)length)
+    if (length < 0)
+        return -1;
+    if (offset >= (unsigned)length)
         return 0;
     unsigned count = (unsigned)length - offset;
     if (count > size)
@@ -347,7 +396,7 @@ int fs_read_id_at(unsigned id, u8 *buffer, unsigned offset, unsigned size) {
 
 int fs_write_id_at(unsigned id, const u8 *buffer, unsigned offset, unsigned size) {
     if (live || !mounted || id == 0 || id > SLOT_COUNT || !size ||
-        offset > FS_FILE_SIZE || size > FS_FILE_SIZE - offset ||
+        offset > block_sectors * 512 || size > block_sectors * 512 - offset ||
         directory.entries[id - 1].kind != FILE_KIND)
         return -1;
     int length = read_id(id, file_buffer, 0);
@@ -514,7 +563,7 @@ void fs_echo(char *text) {
             size = (unsigned)previous;
         }
     }
-    if (size + (unsigned)(end - text) + 1 > FS_FILE_SIZE) {
+    if (size + (unsigned)(end - text) + 1 > block_sectors * 512) {
         print("File too large.\n");
         return;
     }
@@ -559,7 +608,10 @@ int fs_command(char *line) {
         else if (cd)
             cwd = (unsigned)id;
         else if (live)
-            print("hello.elf\npid.elf\nparent.elf\nc_hello.elf\nc_file.elf\nc_message.txt\nc_large.elf\n");
+            for (unsigned slot = 0; slot < BUNDLED_COUNT; slot++) {
+                print(initial_directory.entries[slot].name);
+                print("\n");
+            }
         else
             list((unsigned)id);
     } else if (!writable())

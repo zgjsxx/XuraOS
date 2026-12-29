@@ -106,7 +106,11 @@ Type REINSTALL to continue: REINSTALL
 Reinstallation complete. Detach the ISO and boot the IDE disk.
 ```
 
-输入大写 `REINSTALL` 后，安装程序用当前 ISO 中的系统覆盖 LBA 0–64 和 128–190，保留 LBA 65 的 `note`、旧数据区 66–127 和文件系统。升级旧版时，若扩展区 128–190 已有数据，安装会拒绝写入。首次从硬盘启动时，仅在 LBA 256–497 完全空白时初始化 XuraFS。输入其他内容会取消重装。完成后关机并断开光盘，再从原硬盘启动，用 `version` 和 `note` 检查结果。
+输入大写 `REINSTALL` 后，安装程序用当前 ISO 中的系统覆盖 LBA 0–64 和 128–190，保留 LBA 65 的 `note`、旧数据区 66–127 和文件系统。升级仍使用短引导布局的旧盘时，扩展区 128–190 必须为空。首次从空白硬盘启动时，XuraFS 使用 LBA 256–737。识别出旧版 4 KiB 文件布局后，内核继续按原布局读写。输入其他内容会取消重装。完成后关机并断开光盘，再从原硬盘启动，用 `version` 和 `note` 检查结果。
+
+启动时会运行随当前内核发布的 Shell。用 `run /builtin/c_hello.elf` 可运行新版自带的示例，也可用原来的路径运行盘上已有的程序。
+
+构建新版 ISO 后，运行 `python tests/install_upgrade.py` 检查安装和硬盘启动。加上 `--legacy-iso build/xuraos-0.11.0-x86_64.iso` 可同时验证旧盘升级、文件与备注保留，以及取消重装。
 
 重装前会校验两个引导阶段。若运行时出现写入错误，安装程序会尝试从内存备份恢复原系统。重装期间请保持虚拟机运行，关机或断电会丢失内存备份。
 

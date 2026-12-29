@@ -11,4 +11,5 @@ int write_verified(u32 lba, const u8 *source);
 int same_bytes(const u8 *data, const u8 *expected, unsigned size);
 int blank_sector(const u8 *data);
 u32 disk_crc(const u8 *data, unsigned size);
+int kernel_storage_command(char *line);
 #endif

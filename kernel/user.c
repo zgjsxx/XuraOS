@@ -91,7 +91,7 @@ static u64 load_program(const char *path, int report) {
         return 0;
     if (!disk_try_lock())
         return 0;
-    int size = fs_read(path, program_file, report);
+    int size = fs_read_program(path, program_file, report);
     struct executable image;
     u64 id = 0;
     if (size >= 0) {
@@ -171,7 +171,7 @@ int user_exec(struct user_process *process, struct interrupt_frame *frame,
         program_file = kmalloc(FS_FILE_SIZE);
     if (!program_file || !disk_try_lock())
         return 0;
-    int size = fs_read(path, program_file, 0);
+    int size = fs_read_program(path, program_file, 0);
     struct executable image;
     u64 root = 0;
     if (size >= 0 && elf_parse(program_file, (u64)size, &image))

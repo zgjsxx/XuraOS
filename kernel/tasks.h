@@ -14,6 +14,7 @@ u64 task_create_user(u64 mode, u64 argument);
 int task_wait_user(u64 id, struct user_process *result);
 int task_wait_user_poll(u64 id, struct user_process *result);
 struct interrupt_frame *task_user_interrupt(struct interrupt_frame *frame);
+int task_console_interrupt(void);
 void task_yield(void);
 void task_sleep(u64 ticks);
 void task_exit(void) __attribute__((noreturn));
